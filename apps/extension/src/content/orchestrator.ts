@@ -56,14 +56,34 @@ export interface ContentOrchestratorOptions {
 }
 
 export function createOrchestrator(options: ContentOrchestratorOptions): ContentOrchestrator {
-  const { onEnabledChange } = options;
+  let current = createTranslationRun();
+  return {
+    async setEnabled(enabled) {
+      if (enabled === current.isEnabled()) {
+        options.onEnabledChange(enabled);
+        return;
+      }
+      if (enabled) {
+        const run = createTranslationRun();
+        current = run;
+        await run.start();
+        if (current !== run) return;
+      } else current.stop();
+      options.onEnabledChange(current.isEnabled());
+    },
+    isEnabled: () => current.isEnabled(),
+    getDebugState: () => current.getDebugState()
+  };
+}
 
+// One run owns all DOM and async state from startup through teardown. A stopped
+// run is never re-enabled, even when the same page is immediately restarted.
+function createTranslationRun() {
   let enabled = false;
   let observer: MutationObserver | undefined;
   let viewportObserver: IntersectionObserver | undefined;
-  let pending = false;
+  let rescanTimer: number | undefined;
   let nextId = 1;
-  let runId = 0;
   let displayStyle: TranslationDisplayStyle = "balanced";
   let showTranslationLabel = false;
   let targetLanguage = "English";
@@ -91,31 +111,16 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     targetLanguage,
     blockMap,
     onRetry: (block) => {
-      void translateBlocks([block]);
+      const candidate = candidateByElement.get(block);
+      if (enabled && candidate && block.isConnected) queue.enqueue([createQueueItem(candidate)]);
     }
   });
 
-  async function setEnabled(nextEnabled: boolean): Promise<void> {
-    if (nextEnabled === enabled) {
-      onEnabledChange(enabled);
-      return;
-    }
-
-    enabled = nextEnabled;
-    if (enabled) {
-      await startTranslation();
-    } else {
-      stopTranslation();
-    }
-    onEnabledChange(enabled);
-  }
-
   async function startTranslation(): Promise<void> {
-    runId += 1;
-    observer?.disconnect();
-    observer = undefined;
+    enabled = true;
     try {
       const response = await sendWorker({ type: "GET_SETTINGS" });
+      if (!enabled) return;
       if (!response.ok) throw new Error(response.error);
       displayStyle = response.settings?.displayStyle ?? "balanced";
       showTranslationLabel = response.settings?.showTranslationLabel ?? false;
@@ -143,18 +148,22 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       startViewportObserver();
       scanAndQueue();
     } catch (error: unknown) {
+      if (!enabled) return;
+      stopTranslation();
       recordError(error instanceof Error ? error.message : "Could not load extension settings.");
+      return;
     }
     observer = new MutationObserver((mutations) => {
-      if (!enabled || pending) {
+      if (!enabled) return;
+      if (mutations.some((m) => m.removedNodes.length > 0)) releaseDetachedBlocks();
+      if (rescanTimer !== undefined) {
         return;
       }
       if (mutations.every(isMarginMutation)) {
         return;
       }
-      pending = true;
-      window.setTimeout(() => {
-        pending = false;
+      rescanTimer = window.setTimeout(() => {
+        rescanTimer = undefined;
         scanAndQueue();
       }, 600);
     });
@@ -162,7 +171,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   function stopTranslation(): void {
-    runId += 1;
+    enabled = false;
+    if (rescanTimer !== undefined) window.clearTimeout(rescanTimer);
     queue.clear();
     observer?.disconnect();
     observer = undefined;
@@ -180,6 +190,15 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     debugState = createDebugState();
     debugState.debugMode = debugMode;
     debugState.enabled = false;
+  }
+
+  function releaseDetachedBlocks() {
+    for (const [id, block] of blockMap) {
+      if (!block.isConnected) {
+        viewportObserver?.unobserve(block);
+        blockMap.delete(id);
+      }
+    }
   }
 
   function scanAndQueue(): void {
@@ -220,7 +239,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   async function translateBlocks(blocks: HTMLElement[]): Promise<void> {
-    const activeRunId = runId;
+    blocks = blocks.filter((block) => block.isConnected);
+    if (!enabled || blocks.length === 0) return;
     const segments = blocks.map((element) => {
       const id = getQueueId(element);
       element.setAttribute(BLOCK_ID_ATTR, id);
@@ -254,7 +274,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       };
     }
 
-    if (!enabled || activeRunId !== runId) {
+    if (!enabled) {
       return;
     }
     recordProviderRequestFinished(requestStartedAt);
@@ -286,6 +306,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     viewportObserver?.disconnect();
     viewportObserver = new IntersectionObserver(
       (entries) => {
+        if (!enabled) return;
         const candidates = entries
           .filter((entry) => entry.isIntersecting)
           .map((entry) => entry.target)
@@ -390,7 +411,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
 
   function updateDebugCounts(): void {
     debugState.queueSize = queue.size;
-    debugState.runningRequests = queue.running;
+    debugState.runningRequests = enabled ? queue.running : 0;
     if (!debugMode) return;
     debugState.pendingBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="pending"]`).length;
     debugState.translatedBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="done"]`).length;
@@ -421,7 +442,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   return {
-    setEnabled,
+    start: startTranslation,
+    stop: stopTranslation,
     isEnabled: () => enabled,
     getDebugState: getDebugStateSnapshot
   };

@@ -72,6 +72,7 @@ export function createTranslationRenderer(
       retry.className = "margin-retry";
       retry.textContent = "Retry";
       retry.addEventListener("click", () => {
+        if (!retry.isConnected) return;
         source.removeAttribute(TRANSLATED_ATTR);
         onRetry(source);
       });

@@ -200,6 +200,7 @@ describe("createOrchestrator — error paths", () => {
     await orchestrator.setEnabled(true);
 
     expect(orchestrator.getDebugState().lastError).toMatch(/network down/);
+    expect(orchestrator.isEnabled()).toBe(false);
   });
 
   it("inserts error states when TRANSLATE_BATCH responds with ok: false", async () => {
@@ -664,4 +665,55 @@ it("leaves no markers on active, queued or deferred paragraphs across restarts",
   );
   await app.setEnabled(false);
   expect(document.body.innerHTML).toBe(article);
+});
+
+describe("isolated page translation runs", () => {
+  it.each(["resolve", "reject"])(
+    "ignores a stale settings %s after rapid off/on",
+    async (outcome) => {
+      seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+      const old = createDeferred<unknown>();
+      sendMessageMock.mockImplementationOnce(() => old.promise);
+      const app = createTestOrchestrator();
+      const starting = app.setEnabled(true);
+      await app.setEnabled(false);
+      useRouter({ settings: { debugMode: true, provider: "google" } });
+      await app.setEnabled(true);
+      const calls = onEnabledChange.mock.calls.length;
+      if (outcome === "resolve") old.resolve({ ok: true, settings: { provider: "openai" } });
+      else old.reject(new Error("old failure"));
+      await starting;
+      expect(app.getDebugState().providerConfig?.provider).toBe("google");
+      expect(app.getDebugState().lastError).toBeUndefined();
+      expect(onEnabledChange.mock.calls).toHaveLength(calls);
+    }
+  );
+  it("cancels pending rescans on stop, including a second stop", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    document.body.append(document.createElement("section"));
+    await vi.advanceTimersByTimeAsync(20);
+    await app.setEnabled(false);
+    await app.setEnabled(false);
+    await app.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(650);
+    expect(app.getDebugState().detectedBlocks).toBe(1);
+  });
+  it("ignores clicks on an old retry control after restarting", async () => {
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    useRouter({ translateBatch: () => ({ ok: false, error: "failed" }) });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    await vi.waitFor(() => expect(document.querySelector(".margin-retry")).not.toBeNull());
+    const retry = document.querySelector<HTMLButtonElement>(".margin-retry")!;
+    await app.setEnabled(false);
+    useRouter();
+    await app.setEnabled(true);
+    const count = sendMessageMock.mock.calls.length;
+    retry.click();
+    expect(sendMessageMock.mock.calls).toHaveLength(count);
+    expect(document.querySelector("p")?.getAttribute(TRANSLATED_ATTR)).toBe("done");
+  });
 });
