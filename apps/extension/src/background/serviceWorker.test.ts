@@ -235,6 +235,30 @@ describe("handleMessage TRANSLATE_BATCH", () => {
     }
   );
 
+  it("uses the requested caption language for both the provider and its cache key", async () => {
+    saveSettings({
+      provider: "openai",
+      apiKey: "test",
+      targetLanguage: "French",
+      cacheMode: "persistent"
+    });
+    const { handleMessage } = await loadModule();
+    stubOpenAIResponse([{ id: "s1", text: "こんにちは" }]);
+    const caption = { type: "TRANSLATE_BATCH" as const, segments, targetLanguage: "Japanese" };
+    await handleMessage(caption);
+    const request = fetchCalls[0].init.body;
+    if (typeof request !== "string") throw new Error("Expected a JSON request body");
+    const body = JSON.parse(request) as { messages: { content: string }[] };
+    expect(JSON.parse(body.messages[1].content)).toMatchObject({ targetLanguage: "Japanese" });
+    stubOpenAIResponse([{ id: "s1", text: "Bonjour" }]);
+    expect(await handleMessage({ type: "TRANSLATE_BATCH", segments })).toMatchObject({
+      results: [{ text: "Bonjour" }]
+    });
+    expect(await handleMessage(caption)).toMatchObject({ results: [{ text: "こんにちは" }] });
+    expect(fetchCalls).toHaveLength(2);
+    expect([...storageStore.keys()].filter((k) => k.startsWith(CACHE_KEY_PREFIX))).toHaveLength(2);
+  });
+
   it("dispatches through the registry and caches results in session and persistent stores", async () => {
     saveSettings({
       provider: "openai",

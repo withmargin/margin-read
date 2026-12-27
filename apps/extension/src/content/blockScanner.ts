@@ -1,5 +1,5 @@
 import type { ContentSettings } from "../shared/types";
-import type { BlockCandidate } from "./blockCandidates";
+import { hasBlockingInteractiveContent, type BlockCandidate } from "./blockCandidates";
 import {
   BLOCK_ID_ATTR,
   RENDER_STRATEGY_ATTR,
@@ -8,7 +8,11 @@ import {
 } from "./translationRenderer";
 import type { QueuePriority } from "./translationQueue";
 import { createIncludedBlockCandidates } from "./extraction/shared";
-import { isNonReadingElement, isVisibleForReading } from "./readingVisibility";
+import {
+  isNonReadingElement,
+  isVisibleForReading,
+  mayRevealReadingContent
+} from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
 const MIN_TEXT_LENGTH = 24;
@@ -29,6 +33,16 @@ export function scanBlocks(document: Document, x?: ContentSettings["siteAdapters
     ? createIncludedBlockCandidates(adapterResult.blocks, "adapter", textBlockOptions)
     : collectBlockCandidates(document, textBlockOptions);
 }
+
+export function canTranslateQueuedBlock(element: HTMLElement): boolean {
+  return (
+    element.isConnected &&
+    !isNonReadingElement(element, TRANSLATION_CLASS) &&
+    isVisibleForReading(element) &&
+    !hasBlockingInteractiveContent(element)
+  );
+}
+
 export function getQueuePriority(element: HTMLElement): QueuePriority {
   const rect = element.getBoundingClientRect();
   const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
@@ -54,6 +68,7 @@ export function getViewportDistance(element: HTMLElement): number {
 }
 
 export function isMarginMutation(mutation: MutationRecord): boolean {
+  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
@@ -94,7 +109,11 @@ export function getSiblingText(
     if (text && !text.endsWith(" ")) text += " ";
   }
   function appendChildren(parent: HTMLElement): void {
+    const summary = parent.matches("details:not([open])")
+      ? parent.querySelector(":scope > summary")
+      : undefined;
     for (const node of parent.childNodes) {
+      if (summary !== undefined && node !== summary) continue;
       if (text.length >= 280) break;
       if (node.nodeType === Node.TEXT_NODE) {
         // Collapse whitespace without trimming the boundary between inline nodes.
