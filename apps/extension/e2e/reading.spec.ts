@@ -71,3 +71,29 @@ test("shares cache across independent tabs and clears persistent entries", async
   await expect(options.locator("#status")).toHaveText("Settings saved.");
   expect(await cacheKeys()).toHaveLength(0);
 });
+
+test("preserves visible context without sending drafts to the provider", async ({ extension }) => {
+  await configure(extension);
+  const page = await extension.context.newPage();
+  await page.route(extension.article, (route) =>
+    route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `<!doctype html><main>
+        <div style="display:contents">inter<em>national</em> travel</div>
+        <p id="source">${paragraph}</p>
+        <div>中<span>文</span>。<div contenteditable role="textbox">private draft</div><span hidden>hidden text</span></div>
+        <div role="form"><p>A very long private draft typed in an editable form.</p></div>
+        <p>Another enclosing paragraph <span contenteditable="plaintext-only">private draft</span></p>
+      </main>`
+    })
+  );
+  await page.goto(extension.article);
+  await page.locator(".margin-floating__button--primary").click();
+  await expect(page.locator("#source")).toHaveAttribute("data-margin-translated", "done");
+  const segments = extension.batches.flatMap((batch) => batch.segments);
+  expect(segments.find((segment) => segment.text === paragraph)).toMatchObject({
+    contextBefore: "international travel",
+    contextAfter: "中文。"
+  });
+  expect(JSON.stringify(segments)).not.toMatch(/private draft|hidden text/);
+});
