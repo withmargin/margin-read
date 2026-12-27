@@ -1,6 +1,6 @@
 import { sendWorker } from "../../../shared/messaging";
 import { SETTINGS_KEY } from "../../../shared/defaults";
-import type { ExtensionSettings } from "../../../shared/types";
+import type { ContentSettings } from "../../../shared/types";
 import {
   choosePreferredCaptionTrack,
   discoverYouTubeCaptionTracks,
@@ -108,7 +108,7 @@ function installObservers(): void {
     if (areaName !== "local") {
       return;
     }
-    const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ExtensionSettings> | undefined;
+    const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ContentSettings> | undefined;
     if (nextSettings?.targetLanguage) {
       languageRevision += 1;
       setTargetLanguage(nextSettings.targetLanguage);

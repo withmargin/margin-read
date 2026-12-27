@@ -6,6 +6,7 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function validSuccess(type: RuntimeMessage["type"], value: Record<string, unknown>): boolean {
   switch (type) {
+    case "DISABLE_FLOATING_BUTTON":
     case "CLEAR_CACHE":
       return true;
     case "GET_SETTINGS":

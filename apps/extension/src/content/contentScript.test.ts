@@ -31,7 +31,7 @@ async function mount({ fail = false, defer = false } = {}) {
     window.dispatchEvent(new Event("DOMContentLoaded"));
   }
   await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
-  return { onMessage, handle, storage, store, button: install.mock.calls[0][0] };
+  return { sendMessage, onMessage, handle, storage, store, button: install.mock.calls[0][0] };
 }
 
 afterEach(() => {
@@ -66,7 +66,7 @@ it("routes page state and async toggles to the actual orchestrator", async () =>
 });
 
 it("waits for the body, restores placement and persists only the intended changes", async () => {
-  const { button, storage, store, handle } = await mount({ defer: true });
+  const { button, storage, store, handle, sendMessage } = await mount({ defer: true });
   expect(button.initialPositionRatio).toBe(0.3);
   expect(handle.syncFromSettings).toHaveBeenCalledOnce();
   storage.onChanged.emit({ [SETTINGS_KEY]: { newValue: { showFloatingButton: false } } }, "sync");
@@ -74,14 +74,21 @@ it("waits for the body, restores placement and persists only the intended change
   expect(store.get(positionKey)).toBe(0.75);
   expect(handle.syncFromSettings).toHaveBeenCalledOnce();
   button.onClose?.();
-  await vi.waitFor(() =>
-    expect(store.get(SETTINGS_KEY)).toEqual({
-      ...DEFAULT_SETTINGS,
-      model: "kept",
-      showFloatingButton: false
-    })
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: "DISABLE_FLOATING_BUTTON" });
+  expect(storage.local.get).toHaveBeenCalledOnce();
+  expect(storage.local.set).toHaveBeenCalledOnce();
+  storage.onChanged.emit(
+    {
+      [SETTINGS_KEY]: {
+        newValue: { ...DEFAULT_SETTINGS, apiKey: "example", showFloatingButton: false }
+      }
+    },
+    "local"
   );
-  expect(handle.syncFromSettings).toHaveBeenLastCalledWith(store.get(SETTINGS_KEY));
+  expect(handle.syncFromSettings).toHaveBeenLastCalledWith({
+    targetLanguage: "English",
+    showFloatingButton: false
+  });
 });
 
 it("uses default placement and disposes the control when initialization fails", async () => {

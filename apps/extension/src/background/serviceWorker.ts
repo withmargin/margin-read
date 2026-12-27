@@ -1,7 +1,9 @@
+import { toContentSettings } from "./contentSettings";
 import {
   clearPersistentCache,
   getCachedTranslation,
   getSettings,
+  updateSettings,
   setCachedTranslation
 } from "../shared/storage";
 import type {
@@ -49,7 +51,12 @@ export async function handleMessage(
   message: RuntimeMessage
 ): Promise<Reply<WorkerMessage["type"]>> {
   if (message.type === "GET_SETTINGS") {
-    return { ok: true, settings: await getSettings() };
+    return { ok: true, settings: toContentSettings(await getSettings()) };
+  }
+
+  if (message.type === "DISABLE_FLOATING_BUTTON") {
+    await updateSettings(async () => ({ ...(await getSettings()), showFloatingButton: false }));
+    return { ok: true };
   }
 
   if (message.type === "CLEAR_CACHE") {

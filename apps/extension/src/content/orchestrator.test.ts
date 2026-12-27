@@ -1,3 +1,4 @@
+import { toContentSettings } from "../background/contentSettings";
 import { makeElementVisible, seedDocument, stubComputedStyle } from "../../test/dom";
 import { createDeferred } from "../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +41,10 @@ function makeRouter(overrides: RouterOverrides = {}): SendMessageImpl {
       if (overrides.settings === null) {
         return Promise.resolve({ ok: true });
       }
-      const settings = overrides.settings ?? DEFAULT_SETTINGS;
+      const settings =
+        overrides.settings && !("version" in overrides.settings)
+          ? overrides.settings
+          : toContentSettings({ ...DEFAULT_SETTINGS, ...overrides.settings });
       return Promise.resolve({ ok: true, settings });
     }
     if (message.type === "TRANSLATE_BATCH") {

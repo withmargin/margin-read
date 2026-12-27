@@ -41,6 +41,18 @@ export interface ExtensionSettings {
   showFloatingButton: boolean;
 }
 
+export type ContentSettings = Pick<
+  ExtensionSettings,
+  | "provider"
+  | "displayStyle"
+  | "targetLanguage"
+  | "debugMode"
+  | "showTranslationLabel"
+  | "showFloatingButton"
+  | "siteAdapters"
+> &
+  Partial<Pick<ExtensionSettings, "model" | "providerEndpoint" | "openAICompatibleJsonMode">>;
+
 export interface TextSegment {
   id: string;
   text: string;
@@ -93,6 +105,7 @@ export type WorkerMessage =
   | TranslateBatchRequest
   | { type: "GET_SETTINGS" }
   | { type: "LIST_MODELS"; settings: ExtensionSettings }
+  | { type: "DISABLE_FLOATING_BUTTON" }
   | { type: "CLEAR_CACHE" };
 
 export type PageMessage =
@@ -102,7 +115,8 @@ export type RuntimeMessage = WorkerMessage | PageMessage;
 
 type PageState = { enabled: boolean; debug?: PageDebugState };
 interface MessageData {
-  GET_SETTINGS: { settings?: Partial<ExtensionSettings> };
+  GET_SETTINGS: { settings?: Partial<ContentSettings> };
+  DISABLE_FLOATING_BUTTON: Record<never, never>;
   CLEAR_CACHE: Record<never, never>;
   TRANSLATE_BATCH: { results: TranslationResult[] };
   LIST_MODELS: { models: ProviderModel[] };

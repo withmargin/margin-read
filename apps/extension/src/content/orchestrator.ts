@@ -2,7 +2,7 @@ import { sendWorker } from "../shared/messaging";
 import { isLocalTranslationProvider } from "../shared/localProviders";
 import { normalizeText } from "../shared/text";
 import type {
-  ExtensionSettings,
+  ContentSettings,
   PageDebugState,
   TranslationProviderId,
   TranslateBatchResponse
@@ -126,7 +126,9 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       renderer.setTargetLanguage(targetLanguage);
       debugMode = response.settings?.debugMode ?? false;
       const selectedProvider = response.settings?.provider ?? "openai";
-      providerConfig = createProviderDebugConfig(response.settings, selectedProvider);
+      providerConfig = debugMode
+        ? createProviderDebugConfig(response.settings, selectedProvider)
+        : undefined;
       const xConfig = response.settings?.siteAdapters?.x;
       xOptimizedTranslation = xConfig?.enabled ?? true;
       xTranslateArticles = xConfig?.translateArticles ?? true;
@@ -354,21 +356,21 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   function createProviderDebugConfig(
-    settings: Partial<ExtensionSettings> | undefined,
+    settings: Partial<ContentSettings> | undefined,
     provider: TranslationProviderId
   ): PageDebugState["providerConfig"] {
     return {
       provider,
       providerName: PROVIDER_DISPLAY_NAMES[provider],
       model: settings?.model?.trim() || "unknown",
-      endpoint: sanitizeEndpoint(settings?.providerEndpoint),
+      endpoint: settings?.providerEndpoint ?? "unknown",
       structuredOutput: getStructuredOutputMode(settings, provider),
       extensionVersion: getExtensionVersion()
     };
   }
 
   function getStructuredOutputMode(
-    settings: Partial<ExtensionSettings> | undefined,
+    settings: Partial<ContentSettings> | undefined,
     provider: TranslationProviderId
   ): string {
     if (provider === "google") return "responseJsonSchema";
@@ -423,26 +425,6 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     isEnabled: () => enabled,
     getDebugState: getDebugStateSnapshot
   };
-}
-
-function sanitizeEndpoint(endpoint: string | undefined): string {
-  const value = endpoint?.trim();
-  if (!value) return "unknown";
-
-  try {
-    const url = new URL(value);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return stripTrailingSlash(url.toString());
-  } catch {
-    return stripTrailingSlash(value.split(/[?#]/)[0] || "unknown");
-  }
-}
-
-function stripTrailingSlash(value: string): string {
-  return value.length > 1 ? value.replace(/\/$/, "") : value;
 }
 
 function getExtensionVersion(): string | undefined {

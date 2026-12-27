@@ -1,8 +1,7 @@
 import { sendWorker } from "../shared/messaging";
 import "./content.css";
 import { SETTINGS_KEY } from "../shared/defaults";
-import type { ExtensionSettings, PageMessage, Reply } from "../shared/types";
-import { getSettings, saveSettings } from "../shared/storage";
+import type { ContentSettings, PageMessage, Reply } from "../shared/types";
 import { installFloatingButton, type FloatingButtonHandle } from "./floatingButton";
 import { createOrchestrator } from "./orchestrator";
 import { initializeYouTubeControls } from "./siteAdapters/youtube";
@@ -54,9 +53,12 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     return;
   }
 
-  const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ExtensionSettings> | undefined;
+  const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ContentSettings> | undefined;
   if (nextSettings) {
-    floatingButton?.syncFromSettings(nextSettings);
+    floatingButton?.syncFromSettings({
+      showFloatingButton: nextSettings.showFloatingButton,
+      targetLanguage: nextSettings.targetLanguage
+    });
   }
 });
 
@@ -94,8 +96,7 @@ async function initializeFloatingButton(): Promise<void> {
 // Close (×) turns the feature off globally and persists it, so the options page reflects it.
 async function disableFloatingButton(): Promise<void> {
   try {
-    const settings = await getSettings();
-    await saveSettings({ ...settings, showFloatingButton: false });
+    await sendWorker({ type: "DISABLE_FLOATING_BUTTON" });
   } catch {
     // Storage unavailable (e.g. during teardown); the host is already removed.
   }
