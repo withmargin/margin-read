@@ -1,18 +1,31 @@
+import { normalizeText } from "../shared/text";
+import {
+  scanBlocks,
+  getQueuePriority,
+  getViewportDistance,
+  getSiblingText,
+  getSampleText,
+  isMarginMutation
+} from "./blockScanner";
+import {
+  createDebugState,
+  createProviderDebugConfig,
+  snapshot,
+  recordProviderRequestStarted,
+  recordProviderRequestFinished
+} from "./debugState";
 import { sendWorker } from "../shared/messaging";
 import { isLocalTranslationProvider } from "../shared/localProviders";
-import { normalizeText } from "../shared/text";
 import type {
   ContentSettings,
+  Reply,
+  TextSegment,
   PageDebugState,
   TranslationProviderId,
   TranslateBatchResponse
 } from "../shared/types";
 import type { BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
-import { createIncludedBlockCandidates } from "./extraction/shared";
-import { isNonReadingElement, isVisibleForReading } from "./readingVisibility";
-import { collectSiteAdapterBlocks } from "./siteAdapters";
-import { collectBlockCandidates } from "./textBlocks";
 import { getTranslationLabel } from "../shared/translationLabel";
 import {
   BLOCK_ID_ATTR,
@@ -22,41 +35,35 @@ import {
   createTranslationRenderer,
   type TranslationRenderer
 } from "./translationRenderer";
-import {
-  compareQueueItems,
-  TranslationQueue,
-  type QueuePriority,
-  type TranslationQueueItem
-} from "./translationQueue";
+import { compareQueueItems, TranslationQueue, type TranslationQueueItem } from "./translationQueue";
 
-const MIN_TEXT_LENGTH = 24;
 const BATCH_SIZE = 6;
 const CONCURRENCY = 2;
 const LOCAL_BATCH_SIZE = 3;
 const LOCAL_CONCURRENCY = 1;
 const INITIAL_QUEUE_LIMIT = 80;
-const NEAR_VIEWPORT_MULTIPLIER = 1.5;
-const FLOATING_HOST_ATTR = "data-margin-floating-controls";
-const PROVIDER_DISPLAY_NAMES: Record<TranslationProviderId, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic Claude",
-  google: "Google Gemini",
-  "openai-compatible": "OpenAI Compatible",
-  "anthropic-compatible": "Anthropic Compatible"
-};
-
 export interface ContentOrchestrator {
   setEnabled(nextEnabled: boolean): Promise<void>;
   isEnabled(): boolean;
   getDebugState(): PageDebugState;
 }
 
+export interface TranslationClient {
+  settings(): Promise<Reply<"GET_SETTINGS">>;
+  translate(segments: TextSegment[]): Promise<TranslateBatchResponse>;
+}
+const runtimeClient: TranslationClient = {
+  settings: () => sendWorker({ type: "GET_SETTINGS" }),
+  translate: (segments) => sendWorker({ type: "TRANSLATE_BATCH", segments })
+};
+
 export interface ContentOrchestratorOptions {
   onEnabledChange: (enabled: boolean) => void;
+  client?: TranslationClient;
 }
 
 export function createOrchestrator(options: ContentOrchestratorOptions): ContentOrchestrator {
-  let current = createTranslationRun();
+  let current = createTranslationRun(options.client ?? runtimeClient);
   return {
     async setEnabled(enabled) {
       if (enabled === current.isEnabled()) {
@@ -64,7 +71,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
         return;
       }
       if (enabled) {
-        const run = createTranslationRun();
+        const run = createTranslationRun(options.client ?? runtimeClient);
         current = run;
         await run.start();
         if (current !== run) return;
@@ -78,7 +85,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
 
 // One run owns all DOM and async state from startup through teardown. A stopped
 // run is never re-enabled, even when the same page is immediately restarted.
-function createTranslationRun() {
+function createTranslationRun(client: TranslationClient) {
   let enabled = false;
   let observer: MutationObserver | undefined;
   let viewportObserver: IntersectionObserver | undefined;
@@ -89,10 +96,7 @@ function createTranslationRun() {
   let targetLanguage = "English";
   let translationLabel = getTranslationLabel(targetLanguage);
   let debugMode = false;
-  let xOptimizedTranslation = true;
-  let xTranslateArticles = true;
-  let xTranslateQuotedPosts = false;
-  let xSkipNativeTranslatedPosts = true;
+  let xConfig: ContentSettings["siteAdapters"]["x"] | undefined;
   let providerConfig: PageDebugState["providerConfig"];
   let debugState: PageDebugState = createDebugState();
 
@@ -119,7 +123,7 @@ function createTranslationRun() {
   async function startTranslation(): Promise<void> {
     enabled = true;
     try {
-      const response = await sendWorker({ type: "GET_SETTINGS" });
+      const response = await client.settings();
       if (!enabled) return;
       if (!response.ok) throw new Error(response.error);
       displayStyle = response.settings?.displayStyle ?? "balanced";
@@ -134,16 +138,8 @@ function createTranslationRun() {
       providerConfig = debugMode
         ? createProviderDebugConfig(response.settings, selectedProvider)
         : undefined;
-      const xConfig = response.settings?.siteAdapters?.x;
-      xOptimizedTranslation = xConfig?.enabled ?? true;
-      xTranslateArticles = xConfig?.translateArticles ?? true;
-      xTranslateQuotedPosts = xConfig?.quotedPosts ?? false;
-      xSkipNativeTranslatedPosts = xConfig?.skipNativeTranslated ?? true;
-      debugState = {
-        ...createDebugState(),
-        debugMode,
-        enabled
-      };
+      xConfig = response.settings?.siteAdapters?.x;
+      debugState = createDebugState(enabled, debugMode, providerConfig);
       configureTranslationQueue(selectedProvider);
       startViewportObserver();
       scanAndQueue();
@@ -206,19 +202,7 @@ function createTranslationRun() {
       return;
     }
 
-    const textBlockOptions = {
-      minTextLength: MIN_TEXT_LENGTH,
-      translatedAttr: TRANSLATED_ATTR,
-      translationClass: TRANSLATION_CLASS,
-      xOptimizedTranslation,
-      xTranslateArticles,
-      xTranslateQuotedPosts,
-      xSkipNativeTranslatedPosts
-    };
-    const adapterResult = collectSiteAdapterBlocks(document, textBlockOptions);
-    const candidates = adapterResult.matched
-      ? createIncludedBlockCandidates(adapterResult.blocks, "adapter", textBlockOptions)
-      : collectBlockCandidates(document, textBlockOptions);
+    const candidates = scanBlocks(document, xConfig);
     rememberCandidates(candidates);
     const initialQueueItems = candidates
       .map(createQueueItem)
@@ -235,7 +219,6 @@ function createTranslationRun() {
     for (const candidate of candidates) {
       viewportObserver?.observe(candidate.element);
     }
-    updateDebugCounts();
   }
 
   async function translateBlocks(blocks: HTMLElement[]): Promise<void> {
@@ -257,16 +240,12 @@ function createTranslationRun() {
     });
 
     renderer.insertPendingState(blocks);
-    updateDebugCounts();
 
     let response: TranslateBatchResponse;
     const requestStartedAt = Date.now();
-    recordProviderRequestStarted(requestStartedAt);
+    recordProviderRequestStarted(debugState, requestStartedAt);
     try {
-      response = await sendWorker({
-        type: "TRANSLATE_BATCH",
-        segments
-      });
+      response = await client.translate(segments);
     } catch (error) {
       response = {
         ok: false,
@@ -277,13 +256,13 @@ function createTranslationRun() {
     if (!enabled) {
       return;
     }
-    recordProviderRequestFinished(requestStartedAt);
+    recordProviderRequestFinished(debugState, requestStartedAt);
 
     if (!response.ok) {
       const message = response.error ?? "Translation failed.";
       recordError(message);
       renderer.insertErrorState(blocks, message);
-      updateDebugCounts();
+
       return;
     }
 
@@ -299,7 +278,6 @@ function createTranslationRun() {
       recordError(message);
       renderer.insertErrorState(missingBlocks, message);
     }
-    updateDebugCounts();
   }
 
   function startViewportObserver(): void {
@@ -320,7 +298,6 @@ function createTranslationRun() {
         if (candidates.length > 0) {
           debugState.enqueuedBlocks += candidates.length;
           queue.enqueue(candidates.map(createQueueItem));
-          updateDebugCounts();
         }
       },
       {
@@ -358,81 +335,8 @@ function createTranslationRun() {
     );
   }
 
-  function createDebugState(): PageDebugState {
-    const state: PageDebugState = {
-      debugMode,
-      enabled,
-      detectedBlocks: 0,
-      enqueuedBlocks: 0,
-      queueSize: 0,
-      runningRequests: 0,
-      pendingBlocks: 0,
-      translatedBlocks: 0,
-      errorBlocks: 0
-    };
-    if (providerConfig) {
-      state.providerConfig = providerConfig;
-    }
-    return state;
-  }
-
-  function createProviderDebugConfig(
-    settings: Partial<ContentSettings> | undefined,
-    provider: TranslationProviderId
-  ): PageDebugState["providerConfig"] {
-    return {
-      provider,
-      providerName: PROVIDER_DISPLAY_NAMES[provider],
-      model: settings?.model?.trim() || "unknown",
-      endpoint: settings?.providerEndpoint ?? "unknown",
-      structuredOutput: getStructuredOutputMode(settings, provider),
-      extensionVersion: getExtensionVersion()
-    };
-  }
-
-  function getStructuredOutputMode(
-    settings: Partial<ContentSettings> | undefined,
-    provider: TranslationProviderId
-  ): string {
-    if (provider === "google") return "responseJsonSchema";
-    if (provider === "openai") return "json_schema";
-    if (provider === "anthropic" || provider === "anthropic-compatible") return "tool input_schema";
-    return settings?.openAICompatibleJsonMode ? "json_object" : "prompt only";
-  }
-
-  function getDebugStateSnapshot(): PageDebugState {
-    updateDebugCounts();
-    return {
-      ...debugState,
-      debugMode,
-      enabled
-    };
-  }
-
-  function updateDebugCounts(): void {
-    debugState.queueSize = queue.size;
-    debugState.runningRequests = enabled ? queue.running : 0;
-    if (!debugMode) return;
-    debugState.pendingBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="pending"]`).length;
-    debugState.translatedBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="done"]`).length;
-    debugState.errorBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="error"]`).length;
-  }
-
   function recordError(message: string): void {
     debugState.lastError = message;
-    updateDebugCounts();
-  }
-
-  function recordProviderRequestStarted(startedAt: number): void {
-    debugState.lastProviderRequestStartedAt = startedAt;
-    updateDebugCounts();
-  }
-
-  function recordProviderRequestFinished(startedAt: number): void {
-    const finishedAt = Date.now();
-    debugState.lastProviderRequestFinishedAt = finishedAt;
-    debugState.lastProviderDurationMs = Math.max(0, finishedAt - startedAt);
-    updateDebugCounts();
   }
 
   function rememberCandidates(candidates: BlockCandidate[]): void {
@@ -445,106 +349,6 @@ function createTranslationRun() {
     start: startTranslation,
     stop: stopTranslation,
     isEnabled: () => enabled,
-    getDebugState: getDebugStateSnapshot
+    getDebugState: () => snapshot(debugState, queue, enabled)
   };
-}
-
-function getExtensionVersion(): string | undefined {
-  try {
-    return chrome.runtime.getManifest?.().version;
-  } catch {
-    return undefined;
-  }
-}
-
-function getQueuePriority(element: HTMLElement): QueuePriority {
-  const rect = element.getBoundingClientRect();
-  const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-  if (rect.bottom >= 0 && rect.top <= viewportHeight) {
-    return 0;
-  }
-  if (
-    rect.top <= viewportHeight * (1 + NEAR_VIEWPORT_MULTIPLIER) &&
-    rect.bottom >= -viewportHeight * NEAR_VIEWPORT_MULTIPLIER
-  ) {
-    return 1;
-  }
-  return 2;
-}
-
-function getViewportDistance(element: HTMLElement): number {
-  const rect = element.getBoundingClientRect();
-  const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-  if (rect.bottom >= 0 && rect.top <= viewportHeight) {
-    return 0;
-  }
-  return Math.min(Math.abs(rect.top - viewportHeight), Math.abs(rect.bottom));
-}
-
-function isMarginMutation(mutation: MutationRecord): boolean {
-  if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
-    return true;
-  }
-
-  const nodes = [...Array.from(mutation.addedNodes), ...Array.from(mutation.removedNodes)];
-  return nodes.length > 0 && nodes.every(isMarginManagedNode);
-}
-
-function isMarginManagedNode(node: Node): boolean {
-  if (!(node instanceof HTMLElement)) {
-    return false;
-  }
-
-  return (
-    node.classList.contains(TRANSLATION_CLASS) ||
-    node.hasAttribute(FLOATING_HOST_ATTR) ||
-    node.hasAttribute(TRANSLATED_ATTR) ||
-    node.hasAttribute(BLOCK_ID_ATTR) ||
-    node.hasAttribute(RENDER_STRATEGY_ATTR) ||
-    node.dataset.marginLegacyBlock === "true" ||
-    node.dataset.marginBrSeparatedBlock === "true" ||
-    node.dataset.marginInlineRunBlock === "true" ||
-    node.dataset.marginLayout === "table-cell"
-  );
-}
-
-function getSiblingText(
-  element: HTMLElement,
-  key: "previousElementSibling" | "nextElementSibling"
-): string | undefined {
-  const sibling = element[key];
-  if (!canReadContext(sibling)) return undefined;
-
-  // Reject entire excluded subtrees before reading any of their text.
-  const walker = document.createTreeWalker(
-    sibling,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    {
-      acceptNode(node) {
-        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-        return canReadContext(node) ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
-      }
-    }
-  );
-  let text = "";
-  while (text.length < 280 && walker.nextNode()) {
-    text = normalizeText(text + " " + walker.currentNode.nodeValue);
-  }
-  return text.slice(0, 280) || undefined;
-}
-
-function canReadContext(node: Node | null): node is HTMLElement {
-  return (
-    node instanceof HTMLElement &&
-    !node.closest(
-      "[data-margin-root], [data-margin-floating-controls], [data-margin-youtube-control], [data-margin-youtube-caption-overlay]"
-    ) &&
-    !isNonReadingElement(node, TRANSLATION_CLASS) &&
-    isVisibleForReading(node)
-  );
-}
-
-function getSampleText(candidates: BlockCandidate[]): string | undefined {
-  const sample = candidates.map((candidate) => candidate.text).find((text) => text.length > 0);
-  return sample?.slice(0, 160);
 }

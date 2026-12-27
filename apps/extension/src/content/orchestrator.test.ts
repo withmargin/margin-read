@@ -717,3 +717,23 @@ describe("isolated page translation runs", () => {
     expect(document.querySelector("p")?.getAttribute(TRANSLATED_ATTR)).toBe("done");
   });
 });
+
+it("can translate through an injected client without Chrome messaging", async () => {
+  seedDocument("<p>" + SAMPLE_PARAGRAPH + "</p>");
+  const app = createOrchestrator({
+    onEnabledChange,
+    client: {
+      settings: async () => ({ ok: true, settings: { targetLanguage: "French" } }),
+      translate: async (segments) => ({
+        ok: true,
+        results: segments.map(({ id }) => ({ id, text: "Bonjour" }))
+      })
+    }
+  });
+  activeOrchestrator = app;
+  await app.setEnabled(true);
+  await vi.waitFor(() =>
+    expect(document.querySelector(".margin-translation")?.textContent).toBe("Bonjour")
+  );
+  expect(sendMessageMock).not.toHaveBeenCalled();
+});
