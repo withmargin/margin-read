@@ -73,6 +73,8 @@ export function createTranslationRenderer(
       retry.textContent = "Retry";
       retry.addEventListener("click", () => {
         if (!retry.isConnected) return;
+        // Inline retries in table cells and definition terms must not become input text.
+        if (translation.parentElement === source) translation.remove();
         source.removeAttribute(TRANSLATED_ATTR);
         onRetry(source);
       });

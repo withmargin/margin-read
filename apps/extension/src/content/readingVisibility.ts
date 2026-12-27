@@ -21,11 +21,23 @@ const ACCESSIBILITY_ONLY_CLASSES = [
   "u-sr-only"
 ];
 
+// Only class/style changes on previously transparent wrappers merit a rescan.
+// A weak set avoids retaining detached parts of a dynamic page.
+const transparentElements = new WeakSet<Element>();
+
+export function mayRevealReadingContent(mutation: MutationRecord): boolean {
+  return (
+    mutation.attributeName === "open" ||
+    (mutation.target instanceof Element && transparentElements.has(mutation.target))
+  );
+}
+
 export function isPageChromeElement(element: HTMLElement): boolean {
   return Boolean(element.closest(PAGE_CHROME_SELECTOR));
 }
 
 export function isNonReadingElement(element: HTMLElement, translationClass: string): boolean {
+  if (element.isContentEditable || element.ownerDocument.designMode === "on") return true;
   return Boolean(
     element.closest(
       `${PAGE_CHROME_SELECTOR}, ${NON_READING_SELECTOR}, ${EDITABLE_SELECTOR}, .${translationClass}, ${ACCESSIBILITY_ONLY_SELECTOR}`
@@ -38,9 +50,12 @@ export function isVisibleForReading(element: HTMLElement, { allowContents = fals
     return false;
   }
 
+  const style = window.getComputedStyle(element);
+  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
   return (
     element.offsetParent !== null ||
-    (allowContents && window.getComputedStyle(element).display === "contents")
+    (allowContents && style.display === "contents") ||
+    (style.position === "fixed" && element.getClientRects().length > 0)
   );
 }
 
@@ -72,15 +87,21 @@ function hasVisuallyHiddenStyleAncestor(element: HTMLElement): boolean {
   let current: HTMLElement | null = element;
   while (current) {
     const style = window.getComputedStyle(current);
+    if (style.opacity === "0") {
+      transparentElements.add(current);
+      return true;
+    }
+    transparentElements.delete(current);
+    if (style.display === "none" || hasVisuallyHiddenStyle(style)) return true;
+    // Only the first direct summary is rendered when details is closed.
+    const parent: HTMLElement | null = current.parentElement;
     if (
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      Number(style.opacity) === 0 ||
-      hasVisuallyHiddenStyle(style)
+      parent?.matches("details:not([open])") &&
+      current !== parent.querySelector(":scope > summary")
     ) {
       return true;
     }
-    current = current.parentElement;
+    current = parent;
   }
   return false;
 }

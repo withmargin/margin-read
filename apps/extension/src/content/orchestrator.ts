@@ -1,6 +1,7 @@
 import { normalizeText } from "../shared/text";
 import {
   scanBlocks,
+  canTranslateQueuedBlock,
   getQueuePriority,
   getViewportDistance,
   getSiblingText,
@@ -101,6 +102,8 @@ function createTranslationRun(client: TranslationClient) {
   let debugState: PageDebugState = createDebugState();
 
   const blockMap = new Map<string, HTMLElement>();
+  // Remember ownership after releasing detached DOM nodes. A clone can retain its ID.
+  const ownedBlockIds = new Set<string>();
   let candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
   let queueIds = new WeakMap<HTMLElement, string>();
   const queue = new TranslationQueue<HTMLElement>({
@@ -163,7 +166,17 @@ function createTranslationRun(client: TranslationClient) {
         scanAndQueue();
       }, 600);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["class", "style", "open"]
+    });
+  }
+
+  function clearMarkers(node: HTMLElement): void {
+    node.removeAttribute(TRANSLATED_ATTR);
+    node.removeAttribute(BLOCK_ID_ATTR);
+    node.removeAttribute(RENDER_STRATEGY_ATTR);
   }
 
   function stopTranslation(): void {
@@ -175,12 +188,13 @@ function createTranslationRun(client: TranslationClient) {
     viewportObserver?.disconnect();
     viewportObserver = undefined;
     document.querySelectorAll(`.${TRANSLATION_CLASS}`).forEach((node) => node.remove());
-    blockMap.forEach((node) => {
-      node.removeAttribute(TRANSLATED_ATTR);
-      node.removeAttribute(BLOCK_ID_ATTR);
-      node.removeAttribute(RENDER_STRATEGY_ATTR);
+    // A framework can clone a marked element and detach its original during a run.
+    document.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTR}]`).forEach((node) => {
+      if (ownedBlockIds.has(node.getAttribute(BLOCK_ID_ATTR)!)) clearMarkers(node);
     });
+    blockMap.forEach(clearMarkers);
     blockMap.clear();
+    ownedBlockIds.clear();
     candidateByElement = new WeakMap();
     queueIds = new WeakMap();
     debugState = createDebugState();
@@ -192,6 +206,7 @@ function createTranslationRun(client: TranslationClient) {
     for (const [id, block] of blockMap) {
       if (!block.isConnected) {
         viewportObserver?.unobserve(block);
+        clearMarkers(block);
         blockMap.delete(id);
       }
     }
@@ -221,9 +236,11 @@ function createTranslationRun(client: TranslationClient) {
     }
   }
 
-  async function translateBlocks(blocks: HTMLElement[]): Promise<void> {
-    blocks = blocks.filter((block) => block.isConnected);
-    if (!enabled || blocks.length === 0) return;
+  async function translateBlocks(queued: HTMLElement[]): Promise<void> {
+    if (!enabled) return;
+    // The page may turn a queued paragraph into an editor before this slot opens.
+    const blocks = queued.filter(canTranslateQueuedBlock);
+    if (!blocks.length) return;
     const segments = blocks.map((element) => {
       const id = getQueueId(element);
       element.setAttribute(BLOCK_ID_ATTR, id);
@@ -231,6 +248,7 @@ function createTranslationRun(client: TranslationClient) {
       if (candidate) element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       element.setAttribute(TRANSLATED_ATTR, "pending");
       blockMap.set(id, element);
+      ownedBlockIds.add(id);
       return {
         id,
         text: normalizeText(element.innerText),
