@@ -1,10 +1,11 @@
 import { createDeferred } from "../../../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_KEY } from "../../../shared/defaults";
-import { initializeYouTubeControls, resetYouTubeControlsForTests } from "./controls";
+import { initializeYouTubeControls, disposeYouTubeControls } from "./controls";
 
 const sendMessage = vi.fn();
 const addStorageListener = vi.fn();
+const removeStorageListener = vi.fn();
 const openOptionsPage = vi.fn();
 
 beforeEach(() => {
@@ -20,6 +21,7 @@ beforeEach(() => {
     return Promise.resolve({ ok: true, settings: { targetLanguage: "Japanese" } });
   });
   addStorageListener.mockReset();
+  removeStorageListener.mockReset();
   openOptionsPage.mockReset();
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("No fetch mock configured.")));
   vi.stubGlobal("chrome", {
@@ -29,14 +31,15 @@ beforeEach(() => {
     },
     storage: {
       onChanged: {
-        addListener: addStorageListener
+        addListener: addStorageListener,
+        removeListener: removeStorageListener
       }
     }
   });
 });
 
 afterEach(() => {
-  resetYouTubeControlsForTests();
+  disposeYouTubeControls();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -1359,7 +1362,7 @@ describe("initializeYouTubeControls", () => {
     document.body.innerHTML = `<div class="ytp-right-controls"></div>`;
 
     initializeYouTubeControls();
-    resetYouTubeControlsForTests();
+    disposeYouTubeControls();
     vi.advanceTimersByTime(250);
 
     expect(document.querySelector("#margin-youtube-subtitle-control")).toBeNull();
@@ -1499,3 +1502,35 @@ it.each(["dom", "track"])(
     expect(getTranslationCallCount()).toBe(2);
   }
 );
+
+it("reuses one session, ignores a previous video's reply and detaches listeners", async () => {
+  const host = await mountYouTubeControl();
+  initializeYouTubeControls();
+  expect(addStorageListener).toHaveBeenCalledOnce();
+  const pending = createDeferred<unknown>();
+  sendMessage.mockImplementationOnce(() => pending.promise);
+  document
+    .querySelector(".html5-video-player")!
+    .insertAdjacentHTML(
+      "beforeend",
+      '<div class="ytp-caption-window-container"><span class="ytp-caption-segment">A</span></div>'
+    );
+  const toggle = host.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="bilingual"]')!;
+  toggle.click();
+  await flushPromises();
+  setPageUrl("https://www.youtube.com/watch?v=second");
+  window.dispatchEvent(new Event("yt-navigate-finish"));
+  expect(document.querySelector("#margin-youtube-caption-overlay")).toBeNull();
+  document.querySelector(".ytp-caption-segment")!.textContent = "B";
+  toggle.click();
+  pending.resolve({ ok: true, results: [{ id: "youtube-caption", text: "stale" }] });
+  await flushPromises();
+  expect(
+    document
+      .querySelector("#margin-youtube-caption-overlay")!
+      .shadowRoot!.querySelector(".margin-youtube-caption")!.textContent
+  ).toBe("翻譯字幕");
+  disposeYouTubeControls();
+  expect(removeStorageListener).toHaveBeenCalledWith(addStorageListener.mock.calls[0][0]);
+  expect(document.querySelector("#margin-youtube-subtitle-control")).toBeNull();
+});
