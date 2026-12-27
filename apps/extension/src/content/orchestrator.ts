@@ -11,6 +11,7 @@ import { hasBlockingInteractiveContent, type BlockCandidate } from "./blockCandi
 import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
+  beginVisibilityScan,
   isNonReadingElement,
   isVisibleForReading,
   mayRevealReadingContent
@@ -173,6 +174,7 @@ function createTranslationRun() {
         scanAndQueue();
       }, 600);
     });
+    observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -224,6 +226,7 @@ function createTranslationRun() {
       return;
     }
 
+    beginVisibilityScan(document);
     const textBlockOptions = {
       minTextLength: MIN_TEXT_LENGTH,
       translatedAttr: TRANSLATED_ATTR,
