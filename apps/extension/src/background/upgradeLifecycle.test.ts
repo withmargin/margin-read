@@ -1,3 +1,4 @@
+import { chromeStorage } from "../../test/chrome";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CACHE_KEY_PREFIX, DEFAULT_SETTINGS, SETTINGS_KEY } from "../shared/defaults";
 import { SETTINGS_VERSION } from "../shared/types";
@@ -33,22 +34,7 @@ beforeEach(() => {
         SHARED_MODULE_UPDATE: "shared_module_update"
       }
     },
-    storage: {
-      local: {
-        get: vi.fn((key: string | null) => {
-          if (key === null) {
-            return Promise.resolve(Object.fromEntries(storageStore));
-          }
-          return Promise.resolve({ [key]: storageStore.get(key) });
-        }),
-        set: vi.fn((values: Record<string, unknown>) => {
-          for (const [key, value] of Object.entries(values)) {
-            storageStore.set(key, value);
-          }
-          return Promise.resolve();
-        })
-      }
-    }
+    storage: chromeStorage(storageStore)
   });
 });
 

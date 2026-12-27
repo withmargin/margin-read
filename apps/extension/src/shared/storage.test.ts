@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { chromeStorage } from "../../test/chrome";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CACHE_KEY_PREFIX, DEFAULT_SETTINGS, SETTINGS_KEY } from "./defaults";
 import {
   clearPersistentCache,
@@ -14,29 +15,12 @@ const store = new Map<string, unknown>();
 beforeEach(() => {
   store.clear();
   vi.stubGlobal("chrome", {
-    storage: {
-      local: {
-        get: vi.fn((key: string | null) => {
-          if (key === null) {
-            return Promise.resolve(Object.fromEntries(store));
-          }
-          return Promise.resolve({ [key]: store.get(key) });
-        }),
-        set: vi.fn((values: Record<string, unknown>) => {
-          for (const [key, value] of Object.entries(values)) {
-            store.set(key, value);
-          }
-          return Promise.resolve();
-        }),
-        remove: vi.fn((keys: string[]) => {
-          for (const key of keys) {
-            store.delete(key);
-          }
-          return Promise.resolve();
-        })
-      }
-    }
+    storage: chromeStorage(store)
   });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("settings storage", () => {
