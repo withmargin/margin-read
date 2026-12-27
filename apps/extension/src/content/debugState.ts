@@ -1,14 +1,7 @@
+import { PROVIDER_DEFAULTS, structuredOutput } from "../shared/defaults";
 import type { ContentSettings, PageDebugState, TranslationProviderId } from "../shared/types";
 import { TRANSLATED_ATTR } from "./translationRenderer";
 import type { TranslationQueue } from "./translationQueue";
-const PROVIDER_DISPLAY_NAMES: Record<TranslationProviderId, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic Claude",
-  google: "Google Gemini",
-  "openai-compatible": "OpenAI Compatible",
-  "anthropic-compatible": "Anthropic Compatible"
-};
-
 export function createDebugState(
   enabled = false,
   debugMode = false,
@@ -37,22 +30,12 @@ export function createProviderDebugConfig(
 ): PageDebugState["providerConfig"] {
   return {
     provider,
-    providerName: PROVIDER_DISPLAY_NAMES[provider],
+    providerName: PROVIDER_DEFAULTS[provider].displayName,
     model: settings?.model?.trim() || "unknown",
     endpoint: settings?.providerEndpoint ?? "unknown",
-    structuredOutput: getStructuredOutputMode(settings, provider),
+    structuredOutput: structuredOutput(provider, settings?.openAICompatibleJsonMode),
     extensionVersion: getExtensionVersion()
   };
-}
-
-function getStructuredOutputMode(
-  settings: Partial<ContentSettings> | undefined,
-  provider: TranslationProviderId
-): string {
-  if (provider === "google") return "responseJsonSchema";
-  if (provider === "openai") return "json_schema";
-  if (provider === "anthropic" || provider === "anthropic-compatible") return "tool input_schema";
-  return settings?.openAICompatibleJsonMode ? "json_object" : "prompt only";
 }
 
 export function snapshot(
