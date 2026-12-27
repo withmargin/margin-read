@@ -19,6 +19,7 @@
     "lint": "pnpm --filter @margin/extension lint",
     "package:extension": "pnpm --filter @margin/extension run package",
     "test": "pnpm --filter @margin/extension test",
+    "test:e2e": "pnpm build:extension && pnpm --filter @margin/extension test:e2e",
     "test:watch": "pnpm --filter @margin/extension test:watch",
     "version:set": "node apps/extension/scripts/set-version.mjs"
   },

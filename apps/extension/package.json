@@ -16,12 +16,14 @@
     "fixture:capture": "node scripts/capture-fixture.mjs",
     "package": "pnpm build && node scripts/package-extension.mjs",
     "test": "vitest run --coverage && node scripts/check-core-coverage.mjs",
+    "test:e2e": "playwright test",
     "test:watch": "vitest"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.95.2",
     "@crxjs/vite-plugin": "^2.4.0",
     "@google/genai": "^2.1.0",
+    "@playwright/test": "1.62.1",
     "openai": "^6.37.0",
     "vite": "^8.0.16"
   }

@@ -203,6 +203,16 @@ Both reports now enforce the same minimums. The full extension passed the
 intermediate 92% line, statement and function target and 87% branch target
 once the popup, settings and page entry points were covered.
 
+Run Chromium integration tests against the production extension build. Install
+the test browser once per Playwright version. The tests use temporary profiles,
+local fixtures and a loopback provider with synthetic translations. No API key
+is required. Failure diagnostics go to `artifacts/browser-tests/`.
+
+```sh
+pnpm --filter @margin/extension exec playwright install chromium
+pnpm test:e2e
+```
+
 Build the extension:
 
 ```sh
