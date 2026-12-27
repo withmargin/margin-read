@@ -10,6 +10,7 @@ import { hasBlockingInteractiveContent, type BlockCandidate } from "./blockCandi
 import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
+  beginVisibilityScan,
   isNonReadingElement,
   isVisibleForReading,
   mayRevealReadingContent
@@ -169,6 +170,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
         scanAndQueue();
       }, 600);
     });
+    observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -207,6 +209,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       return;
     }
 
+    beginVisibilityScan(document);
     const textBlockOptions = {
       minTextLength: MIN_TEXT_LENGTH,
       translatedAttr: TRANSLATED_ATTR,

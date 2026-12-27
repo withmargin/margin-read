@@ -874,3 +874,96 @@ describe("late changes to reading eligibility", () => {
     }
   );
 });
+
+describe("revealing hidden reading blocks", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    window.setTimeout = globalThis.setTimeout.bind(globalThis) as typeof window.setTimeout;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (
+        element.classList.contains("content") &&
+        (document.documentElement.classList.contains("loading") ||
+          element.parentElement?.classList.contains("loading"))
+      ) {
+        style.opacity = "0";
+      }
+      if (element instanceof HTMLElement && element.style.visibility) {
+        style.visibility = element.style.visibility;
+      }
+      return style;
+    });
+  });
+
+  afterEach(() => {
+    document.documentElement.classList.remove("loading", "decorative");
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each(["section", "html"])(
+    "rescans after the %s ancestor loses its loading class",
+    async (selector) => {
+      seedDocument('<section><div class="content"><p>' + SAMPLE_PARAGRAPH + "</p></div></section>");
+      const ancestor = document.querySelector(selector)!;
+      ancestor.classList.add("loading");
+      await createTestOrchestrator().setEnabled(true);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      const scan = vi.spyOn(document, "querySelectorAll");
+      ancestor.classList.remove("loading");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(document.querySelector("p")!.getAttribute(TRANSLATED_ATTR)).toBe("done");
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+      expect(scan).toHaveBeenCalled();
+
+      scan.mockClear();
+      ancestor.classList.add("decorative");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(scan).not.toHaveBeenCalled();
+    }
+  );
+
+  it("requeues a paragraph skipped at dispatch when it becomes visible again", async () => {
+    seedDocument("<main>" + ("<p>" + SAMPLE_PARAGRAPH + "</p>").repeat(4) + "</main>");
+    const first = createDeferred<unknown>();
+    const batches: TextSegment[][] = [];
+    const reply = (segments: TextSegment[]) => ({
+      ok: true,
+      results: segments.map(({ id }) => ({ id, text: "Translated" }))
+    });
+    useRouter({
+      settings: { ...DEFAULT_SETTINGS, provider: "openai-compatible" },
+      translateBatch: (segments) => {
+        batches.push(segments);
+        return batches.length === 1 ? first.promise : reply(segments);
+      }
+    });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    const queued = document.querySelector<HTMLElement>("p:not([data-margin-block-id])")!;
+    queued.style.visibility = "hidden";
+    first.resolve(reply(batches[0]));
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(app.getDebugState().queueSize).toBe(0);
+    expect(queued.hasAttribute(TRANSLATED_ATTR)).toBe(false);
+    expect(batches).toHaveLength(1);
+    queued.style.visibility = "visible";
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(queued.getAttribute(TRANSLATED_ATTR)).toBe("done");
+    expect(batches.map((batch) => batch.length)).toEqual([3, 1]);
+  });
+
+  it("ignores unrelated class changes without rescanning the page", async () => {
+    seedDocument(
+      '<section class="loading"><div class="content"><p>' +
+        SAMPLE_PARAGRAPH +
+        "</p></div></section><aside></aside>"
+    );
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    const scan = vi.spyOn(document, "querySelectorAll");
+    document.querySelector("aside")!.classList.add("animated");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(scan).not.toHaveBeenCalled();
+  });
+});
