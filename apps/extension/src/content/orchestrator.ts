@@ -249,19 +249,17 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
         type: "TRANSLATE_BATCH",
         segments
       });
-      recordProviderRequestFinished(requestStartedAt);
     } catch (error) {
-      recordProviderRequestFinished(requestStartedAt);
-      const message = error instanceof Error ? error.message : "Provider request failed.";
-      recordError(message);
-      renderer.insertErrorState(blocks, message);
-      updateDebugCounts();
-      return;
+      response = {
+        ok: false,
+        error: error instanceof Error ? error.message : "Provider request failed."
+      };
     }
 
     if (!enabled || activeRunId !== runId) {
       return;
     }
+    recordProviderRequestFinished(requestStartedAt);
 
     if (!response.ok || !response.results) {
       const message = response.error ?? "Translation failed.";

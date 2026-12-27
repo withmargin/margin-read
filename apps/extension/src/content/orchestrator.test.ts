@@ -1,3 +1,4 @@
+import { createDeferred } from "../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../shared/defaults";
 import type { LocalTranslationProviderId } from "../shared/localProviders";
@@ -642,5 +643,43 @@ describe("adjacent reading context", () => {
     );
     expect(segment.contextBefore).toBe("A".repeat(280));
     expect(segment.contextAfter).toBe("B".repeat(280));
+  });
+});
+
+describe("translation request lifecycle", () => {
+  it.each([true, false])("ignores late failures after disabling (restart %s)", async (restart) => {
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    const deferred = createDeferred<unknown>();
+    useRouter({ translateBatch: () => deferred.promise });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    expect(document.querySelector("p")?.getAttribute(TRANSLATED_ATTR)).toBe("pending");
+    await app.setEnabled(false);
+    if (restart) {
+      useRouter();
+      await app.setEnabled(true);
+    }
+    const before = app.getDebugState();
+    deferred.reject(new Error("late transport failure"));
+    await vi.waitFor(() => expect(app.getDebugState().runningRequests).toBe(0));
+    expect(document.querySelector(".margin-translation")?.textContent).toBe(
+      restart ? TRANSLATION_PREFIX + SAMPLE_PARAGRAPH : undefined
+    );
+    expect(app.getDebugState().lastError).toBeUndefined();
+    expect(app.getDebugState().lastProviderRequestFinishedAt).toBe(
+      before.lastProviderRequestFinishedAt
+    );
+  });
+  it("allows retry after a current request fails", async () => {
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    useRouter({ translateBatch: () => Promise.reject(new Error("network")) });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    await vi.waitFor(() => expect(document.querySelector(".margin-retry")).not.toBeNull());
+    useRouter();
+    document.querySelector<HTMLButtonElement>(".margin-retry")!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("p")?.getAttribute(TRANSLATED_ATTR)).toBe("done")
+    );
   });
 });
