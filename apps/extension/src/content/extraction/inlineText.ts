@@ -115,6 +115,7 @@ function nearestBlockContainer(
   // content lives in inner blocks (so loose cell text is metadata/UI we should leave alone).
   if (
     current.matches(ALREADY_HANDLED_BLOCK_SELECTOR) ||
+    current.matches("details:not([open])") ||
     current.tagName === "TD" ||
     current.tagName === "TH"
   ) {
