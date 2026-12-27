@@ -21,30 +21,52 @@ const ACCESSIBILITY_ONLY_CLASSES = [
   "u-sr-only"
 ];
 
-// A selector such as ".loading .content" can hide a paragraph via a class on
-// any ancestor. Rebuild these paths per scan without retaining detached nodes.
-const revealTargets = new WeakMap<Document, WeakSet<Element>>();
+// An ancestor can reveal descendants through selectors like ".loading .content".
+// Index them once per scan without keeping detached subtrees alive.
+interface VisibilityScan {
+  tracked: WeakSet<HTMLElement>;
+  byAncestor: WeakMap<Element, WeakRef<HTMLElement>[]>;
+}
+
+const scans = new WeakMap<Document, VisibilityScan>();
 
 export function beginVisibilityScan(document: Document): void {
-  revealTargets.set(document, new WeakSet());
+  scans.set(document, { tracked: new WeakSet(), byAncestor: new WeakMap() });
 }
 
 function rememberHiddenPath(element: HTMLElement): void {
-  const targets = revealTargets.get(element.ownerDocument);
-  if (!targets) return;
+  const scan = scans.get(element.ownerDocument);
+  if (!scan || scan.tracked.has(element)) return;
+  scan.tracked.add(element);
+  const ref = new WeakRef(element);
   let current: HTMLElement | null = element;
-  while (current && !targets.has(current)) {
-    targets.add(current);
+  while (current) {
+    const blocks = scan.byAncestor.get(current);
+    if (blocks) blocks.push(ref);
+    else scan.byAncestor.set(current, [ref]);
     current = current.parentElement;
   }
 }
 
-export function mayRevealReadingContent(mutation: MutationRecord): boolean {
-  const target = mutation.target;
+export function tracksHiddenBlocks(target: Node): target is Element {
   return (
-    mutation.attributeName === "open" ||
-    (target instanceof Element && revealTargets.get(target.ownerDocument)?.has(target) === true)
+    target instanceof Element && scans.get(target.ownerDocument)?.byAncestor.has(target) === true
   );
+}
+
+export function hasRevealedBlock(targets: Set<Element>): boolean {
+  const checked = new Set<HTMLElement>();
+  for (const target of targets) {
+    const blocks = scans.get(target.ownerDocument)?.byAncestor.get(target);
+    if (!blocks) continue;
+    for (const ref of blocks) {
+      const block = ref.deref();
+      if (!block?.isConnected || checked.has(block)) continue;
+      checked.add(block);
+      if (hasVisibleReadingBox(block, false)) return true;
+    }
+  }
+  return false;
 }
 
 export function isPageChromeElement(element: HTMLElement): boolean {
@@ -108,7 +130,12 @@ function hasVisuallyHiddenStyleAncestor(element: HTMLElement): boolean {
   let current: HTMLElement | null = element;
   while (current) {
     const style = window.getComputedStyle(current);
-    if (style.opacity === "0" || style.display === "none" || hasVisuallyHiddenStyle(style))
+    if (
+      style.opacity === "0" ||
+      style.display === "none" ||
+      style.contentVisibility === "hidden" ||
+      hasVisuallyHiddenStyle(style)
+    )
       return true;
     // Only the first direct summary is rendered when details is closed.
     const parent: HTMLElement | null = current.parentElement;

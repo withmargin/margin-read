@@ -11,9 +11,10 @@ import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
   beginVisibilityScan,
+  hasRevealedBlock,
   isNonReadingElement,
   isVisibleForReading,
-  mayRevealReadingContent
+  tracksHiddenBlocks
 } from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
@@ -76,7 +77,6 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   let enabled = false;
   let observer: MutationObserver | undefined;
   let viewportObserver: IntersectionObserver | undefined;
-  let pending = false;
   let nextId = 1;
   let runId = 0;
   let displayStyle: TranslationDisplayStyle = "balanced";
@@ -157,17 +157,31 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     } catch (error: unknown) {
       recordError(error instanceof Error ? error.message : "Could not load extension settings.");
     }
+    // Coalesce style changes without forcing layout on each mutation. A DOM
+    // insertion or details toggle during the same window still needs a scan.
+    const changedTargets = new Set<Element>();
+    let needsScan = false;
+    let pending = false;
+    const observedRun = runId;
     observer = new MutationObserver((mutations) => {
-      if (!enabled || pending) {
-        return;
+      if (!enabled || needsScan) return;
+      for (const mutation of mutations) {
+        if (mutation.type === "attributes" && mutation.attributeName !== "open") {
+          if (tracksHiddenBlocks(mutation.target)) changedTargets.add(mutation.target);
+        } else if (mutation.attributeName === "open" || !isMarginMutation(mutation)) {
+          needsScan = true;
+          break;
+        }
       }
-      if (mutations.every(isMarginMutation)) {
-        return;
-      }
+      if (pending || (!needsScan && !changedTargets.size)) return;
       pending = true;
       window.setTimeout(() => {
+        if (!enabled || observedRun !== runId) return;
         pending = false;
-        scanAndQueue();
+        const rescan = needsScan || hasRevealedBlock(changedTargets);
+        needsScan = false;
+        changedTargets.clear();
+        if (rescan) scanAndQueue();
       }, 600);
     });
     observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
@@ -512,7 +526,6 @@ function getViewportDistance(element: HTMLElement): number {
 }
 
 function isMarginMutation(mutation: MutationRecord): boolean {
-  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
