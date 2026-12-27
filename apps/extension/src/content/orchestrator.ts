@@ -7,10 +7,14 @@ import type {
   TranslationProviderId,
   TranslateBatchResponse
 } from "../shared/types";
-import type { BlockCandidate } from "./blockCandidates";
+import { hasBlockingInteractiveContent, type BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
-import { isNonReadingElement, isVisibleForReading } from "./readingVisibility";
+import {
+  isNonReadingElement,
+  isVisibleForReading,
+  mayRevealReadingContent
+} from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
 import { getTranslationLabel } from "../shared/translationLabel";
@@ -97,6 +101,8 @@ function createTranslationRun() {
   let debugState: PageDebugState = createDebugState();
 
   const blockMap = new Map<string, HTMLElement>();
+  // Remember ownership after releasing detached DOM nodes. A clone can retain its ID.
+  const ownedBlockIds = new Set<string>();
   let candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
   let queueIds = new WeakMap<HTMLElement, string>();
   const queue = new TranslationQueue<HTMLElement>({
@@ -167,7 +173,17 @@ function createTranslationRun() {
         scanAndQueue();
       }, 600);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["class", "style", "open"]
+    });
+  }
+
+  function clearMarkers(node: HTMLElement): void {
+    node.removeAttribute(TRANSLATED_ATTR);
+    node.removeAttribute(BLOCK_ID_ATTR);
+    node.removeAttribute(RENDER_STRATEGY_ATTR);
   }
 
   function stopTranslation(): void {
@@ -179,12 +195,13 @@ function createTranslationRun() {
     viewportObserver?.disconnect();
     viewportObserver = undefined;
     document.querySelectorAll(`.${TRANSLATION_CLASS}`).forEach((node) => node.remove());
-    blockMap.forEach((node) => {
-      node.removeAttribute(TRANSLATED_ATTR);
-      node.removeAttribute(BLOCK_ID_ATTR);
-      node.removeAttribute(RENDER_STRATEGY_ATTR);
+    // A framework can clone a marked element and detach its original during a run.
+    document.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTR}]`).forEach((node) => {
+      if (ownedBlockIds.has(node.getAttribute(BLOCK_ID_ATTR)!)) clearMarkers(node);
     });
+    blockMap.forEach(clearMarkers);
     blockMap.clear();
+    ownedBlockIds.clear();
     candidateByElement = new WeakMap();
     queueIds = new WeakMap();
     debugState = createDebugState();
@@ -196,6 +213,7 @@ function createTranslationRun() {
     for (const [id, block] of blockMap) {
       if (!block.isConnected) {
         viewportObserver?.unobserve(block);
+        clearMarkers(block);
         blockMap.delete(id);
       }
     }
@@ -238,9 +256,17 @@ function createTranslationRun() {
     updateDebugCounts();
   }
 
-  async function translateBlocks(blocks: HTMLElement[]): Promise<void> {
-    blocks = blocks.filter((block) => block.isConnected);
-    if (!enabled || blocks.length === 0) return;
+  async function translateBlocks(queued: HTMLElement[]): Promise<void> {
+    if (!enabled) return;
+    // The page may turn a queued paragraph into an editor before this slot opens.
+    const blocks = queued.filter(
+      (element) =>
+        element.isConnected &&
+        !isNonReadingElement(element, TRANSLATION_CLASS) &&
+        isVisibleForReading(element) &&
+        !hasBlockingInteractiveContent(element)
+    );
+    if (!blocks.length) return;
     const segments = blocks.map((element) => {
       const id = getQueueId(element);
       element.setAttribute(BLOCK_ID_ATTR, id);
@@ -248,6 +274,7 @@ function createTranslationRun() {
       if (candidate) element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       element.setAttribute(TRANSLATED_ATTR, "pending");
       blockMap.set(id, element);
+      ownedBlockIds.add(id);
       return {
         id,
         text: normalizeText(element.innerText),
@@ -482,6 +509,7 @@ function getViewportDistance(element: HTMLElement): number {
 }
 
 function isMarginMutation(mutation: MutationRecord): boolean {
+  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
@@ -522,7 +550,11 @@ function getSiblingText(
     if (text && !text.endsWith(" ")) text += " ";
   }
   function appendChildren(parent: HTMLElement): void {
+    const summary = parent.matches("details:not([open])")
+      ? parent.querySelector(":scope > summary")
+      : undefined;
     for (const node of parent.childNodes) {
+      if (summary !== undefined && node !== summary) continue;
       if (text.length >= 280) break;
       if (node.nodeType === Node.TEXT_NODE) {
         // Collapse whitespace without trimming the boundary between inline nodes.

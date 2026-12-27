@@ -76,6 +76,32 @@ describe("reading visibility", () => {
     expect(isVisibleForReading(paragraph)).toBe(false);
   });
 
+  it("checks the actual editing state even without an attribute", () => {
+    const paragraph = getElement(createDocument("<p>draft</p>"), "p");
+    Object.defineProperty(paragraph, "isContentEditable", { value: true });
+    expect(isNonReadingElement(paragraph, "margin-translation")).toBe(true);
+  });
+
+  it("accepts fixed elements with boxes but rejects unrendered ones", () => {
+    const paragraph = getElement(createDocument("<p>Fixed</p>"), "p");
+    styles.set(paragraph, { position: "fixed" });
+    Object.defineProperty(paragraph, "offsetParent", { value: null });
+    Object.defineProperty(paragraph, "getClientRects", {
+      value: () => [new DOMRect(0, 0, 100, 20)]
+    });
+    expect(isVisibleForReading(paragraph)).toBe(true);
+    styles.set(paragraph, { position: "fixed", display: "none" });
+    expect(isVisibleForReading(paragraph)).toBe(false);
+  });
+
+  it("honors visibility overrides but not ancestor opacity", () => {
+    const paragraph = getElement(createDocument("<main><p>Visible</p></main>"), "p");
+    styles.set(paragraph.parentElement!, { visibility: "hidden" });
+    expect(isVisibleForReading(paragraph)).toBe(true);
+    styles.set(paragraph.parentElement!, { opacity: "0" });
+    expect(isVisibleForReading(paragraph)).toBe(false);
+  });
+
   it("excludes offscreen absolute elements", () => {
     const document = createDocument(
       "<main><p>Offscreen paragraph with enough text for testing.</p></main>"

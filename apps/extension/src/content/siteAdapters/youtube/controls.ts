@@ -384,6 +384,7 @@ async function translateCaptionTrack(cues: YouTubeCaptionCue[], requestId: numbe
     try {
       const response = await sendWorker({
         type: "TRANSLATE_BATCH",
+        targetLanguage,
         segments: batch.map((cue) => ({ id: cue.id, text: cue.text }))
       });
       if (isCaptionTranslationIdle() || requestId !== activeTrackRequest || !response.ok) {
@@ -667,6 +668,7 @@ async function translateCaption(text: string): Promise<void> {
   try {
     const response = await sendWorker({
       type: "TRANSLATE_BATCH",
+      targetLanguage,
       segments: [{ id: "youtube-caption", text }]
     });
 
