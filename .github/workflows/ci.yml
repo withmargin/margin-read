@@ -53,14 +53,14 @@ jobs:
           path: apps/extension/coverage/*-summary.json
           if-no-files-found: warn
 
-      - name: Extension security checks
-        run: pnpm check:extension
+      - name: Build website
+        run: pnpm build:website
 
-      - name: Build
-        run: pnpm build
-
-      - name: Package extension
+      - name: Build and package extension
         run: pnpm package:extension
+
+      - name: Check extension sources and bundle sizes
+        run: pnpm check:extension
 
       - name: Release readiness checks
         run: pnpm check:release-readiness

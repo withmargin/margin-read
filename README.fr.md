@@ -180,6 +180,7 @@ pnpm lint
 Lancez les vérifications du manifest de l'extension et de sécurité :
 
 ```sh
+pnpm build:extension
 pnpm check:extension
 ```
 
