@@ -102,3 +102,17 @@ export const test = base.extend<{ extension: Extension }>({
   }
 });
 export { expect };
+
+export async function configure(extension: Extension) {
+  const options = await extension.context.newPage();
+  await options.goto(extension.baseUrl + "/options.html");
+  await expect(options.locator("#model-select")).not.toHaveValue("");
+  await options.selectOption('[name="provider"]', "openai-compatible");
+  await options.fill('[name="providerEndpoint"]', extension.endpoint);
+  await options.selectOption('[name="cacheMode"]', "persistent");
+  await options.click('button[type="submit"]');
+  await expect(options.locator("#status")).toHaveText("Settings saved.");
+  await options.reload();
+  await expect(options.locator('[name="providerEndpoint"]')).toHaveValue(extension.endpoint);
+  return options;
+}
