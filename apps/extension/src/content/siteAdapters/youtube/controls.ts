@@ -29,6 +29,7 @@ let rescanTimer: number | undefined;
 let controlHost: HTMLElement | undefined;
 let captionHost: HTMLElement | undefined;
 let targetLanguage = "English";
+let languageStatus: "pending" | "ready" | "failed" = "pending";
 let languageRevision = 0;
 let installed = false;
 let captionMode: "idle" | "bilingual" | "translated" = "idle";
@@ -62,11 +63,17 @@ export function initializeYouTubeControls(): void {
 }
 
 function setTargetLanguage(language: string): void {
-  if (language === targetLanguage) return;
+  const wasReady = languageStatus === "ready";
+  if (wasReady && language === targetLanguage) return;
+  languageStatus = "ready";
   targetLanguage = language;
   updateControlState();
   if (captionMode === "idle") return;
 
+  if (!wasReady) {
+    startCaptionSources();
+    return;
+  }
   activeCaptionRequest += 1;
   lastCaptionText = "";
   renderCaptionOverlay("");
@@ -81,15 +88,22 @@ function setTargetLanguage(language: string): void {
 }
 
 async function loadTargetLanguage(): Promise<void> {
+  languageStatus = "pending";
   const revision = languageRevision;
   try {
     const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
-    if (revision === languageRevision && response.settings?.targetLanguage) {
+    if (revision !== languageRevision) return;
+    if (response.ok && response.settings?.targetLanguage) {
       setTargetLanguage(response.settings.targetLanguage);
+      return;
     }
   } catch {
-    updateControlState();
+    // Retry on the next activation rather than guessing the worker's language.
   }
+  if (revision !== languageRevision) return;
+  languageStatus = "failed";
+  stopCaptionTranslation();
+  updateControlState();
 }
 
 function installObservers(): void {
@@ -144,6 +158,7 @@ export function resetYouTubeControlsForTests(): void {
   }
   languageRevision += 1;
   targetLanguage = "English";
+  languageStatus = "pending";
   captionMode = "idle";
   activeCaptionRequest = 0;
   activeTrackRequest = 0;
@@ -199,11 +214,16 @@ function startCaptionTranslation(nextMode: "bilingual" | "translated"): void {
     return;
   }
 
+  updateControlState();
+  if (languageStatus === "failed") void loadTargetLanguage();
+  if (languageStatus === "ready") startCaptionSources();
+}
+
+function startCaptionSources(): void {
   ensureCaptionOverlay();
   void startCaptionTrackPipeline();
   observeCaptions();
   refreshCaptionTranslation();
-  updateControlState();
 }
 
 function stopCaptionTranslation(): void {
