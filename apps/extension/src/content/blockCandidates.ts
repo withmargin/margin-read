@@ -1,6 +1,10 @@
 import { normalizeText } from "../shared/text";
 import { matchesSelector } from "./dom";
-import { isAccessibilityOnlyElement, isPageChromeElement } from "./readingVisibility";
+import {
+  EDITABLE_SELECTOR,
+  isAccessibilityOnlyElement,
+  isPageChromeElement
+} from "./readingVisibility";
 
 export type BlockCandidateSource = "semantic" | "archetype" | "adapter" | "legacy";
 export type BlockCandidateRole =
@@ -220,7 +224,7 @@ function hasReadableLength(text: string): boolean {
 // text (a real control/label) — icon-only affordances such as a heading's permalink button
 // carry no text and must not disqualify the surrounding prose from translation.
 export function hasBlockingInteractiveContent(element: HTMLElement): boolean {
-  if (element.querySelector("input, textarea, select")) {
+  if (element.querySelector(`input, textarea, select, ${EDITABLE_SELECTOR}`)) {
     return true;
   }
   return Array.from(element.querySelectorAll("button")).some(

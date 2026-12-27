@@ -1,6 +1,9 @@
 const PAGE_CHROME_SELECTOR =
   "body > header, nav, footer, aside, [role='navigation'], [role='banner'], [role='contentinfo']";
 
+export const EDITABLE_SELECTOR =
+  '[contenteditable]:not([contenteditable="false" i]), [role~="form" i], [role~="textbox" i], [role~="searchbox" i]';
+
 const NON_READING_SELECTOR =
   "form, button, pre, code, script, style, noscript, svg, canvas, textarea, select, [aria-hidden='true'], [hidden]";
 
@@ -25,22 +28,19 @@ export function isPageChromeElement(element: HTMLElement): boolean {
 export function isNonReadingElement(element: HTMLElement, translationClass: string): boolean {
   return Boolean(
     element.closest(
-      `${PAGE_CHROME_SELECTOR}, ${NON_READING_SELECTOR}, .${translationClass}, ${ACCESSIBILITY_ONLY_SELECTOR}`
+      `${PAGE_CHROME_SELECTOR}, ${NON_READING_SELECTOR}, ${EDITABLE_SELECTOR}, .${translationClass}, ${ACCESSIBILITY_ONLY_SELECTOR}`
     ) || hasAccessibilityOnlyAncestor(element)
   );
 }
 
-export function isVisibleForReading(element: HTMLElement): boolean {
+export function isVisibleForReading(element: HTMLElement, { allowContents = false } = {}): boolean {
   if (hasAccessibilityOnlyAncestor(element) || hasVisuallyHiddenStyleAncestor(element)) {
     return false;
   }
 
-  const style = window.getComputedStyle(element);
   return (
-    style.display !== "none" &&
-    style.visibility !== "hidden" &&
-    Number(style.opacity) !== 0 &&
-    element.offsetParent !== null
+    element.offsetParent !== null ||
+    (allowContents && window.getComputedStyle(element).display === "contents")
   );
 }
 
@@ -71,7 +71,13 @@ function hasAccessibilityOnlyClass(element: HTMLElement): boolean {
 function hasVisuallyHiddenStyleAncestor(element: HTMLElement): boolean {
   let current: HTMLElement | null = element;
   while (current) {
-    if (hasVisuallyHiddenStyle(window.getComputedStyle(current))) {
+    const style = window.getComputedStyle(current);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      Number(style.opacity) === 0 ||
+      hasVisuallyHiddenStyle(style)
+    ) {
       return true;
     }
     current = current.parentElement;
