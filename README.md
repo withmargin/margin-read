@@ -198,9 +198,9 @@ as the `extension-coverage` artifact.
   content script entry point. It enforces 95% lines, statements and functions
   and 90% branches.
 
-Raise whole-extension thresholds as entry tests land. The first target is 92%
-lines, statements and functions and 87% branches. The final target matches core.
-Keep the enforced floors in `apps/extension/vitest.config.ts` in sync with progress.
+Both reports now enforce the same minimums. The full extension passed the
+intermediate 92% line, statement and function target and 87% branch target
+once the popup, settings and page entry points were covered.
 
 Build the extension:
 
