@@ -185,6 +185,7 @@ export function splitContainerInlineRuns(
 
   const blocks: HTMLElement[] = [];
   let currentNodes: ChildNode[] = [];
+  let separators: ChildNode[] = [];
 
   const flush = (): void => {
     const block = createSplitBlock(
@@ -195,6 +196,7 @@ export function splitContainerInlineRuns(
       "marginInlineRunBlock"
     );
     currentNodes = [];
+    separators = [];
     if (block) {
       blocks.push(block);
     }
@@ -206,8 +208,12 @@ export function splitContainerInlineRuns(
       continue;
     }
 
+    // Preserve whitespace and <br> between inline nodes when wrapping the run.
     if (getSplitNodeText(node, options).trim().length > 0) {
-      currentNodes.push(node);
+      currentNodes.push(...separators, node);
+      separators = [];
+    } else if (currentNodes.length && (node.nodeType === Node.TEXT_NODE || isBreakElement(node))) {
+      separators.push(node);
     }
   }
 
