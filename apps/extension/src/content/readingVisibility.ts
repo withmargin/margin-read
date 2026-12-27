@@ -21,14 +21,29 @@ const ACCESSIBILITY_ONLY_CLASSES = [
   "u-sr-only"
 ];
 
-// Only class/style changes on previously transparent wrappers merit a rescan.
-// A weak set avoids retaining detached parts of a dynamic page.
-const transparentElements = new WeakSet<Element>();
+// A selector such as ".loading .content" can hide a paragraph via a class on
+// any ancestor. Rebuild these paths per scan without retaining detached nodes.
+const revealTargets = new WeakMap<Document, WeakSet<Element>>();
+
+export function beginVisibilityScan(document: Document): void {
+  revealTargets.set(document, new WeakSet());
+}
+
+function rememberHiddenPath(element: HTMLElement): void {
+  const targets = revealTargets.get(element.ownerDocument);
+  if (!targets) return;
+  let current: HTMLElement | null = element;
+  while (current && !targets.has(current)) {
+    targets.add(current);
+    current = current.parentElement;
+  }
+}
 
 export function mayRevealReadingContent(mutation: MutationRecord): boolean {
+  const target = mutation.target;
   return (
     mutation.attributeName === "open" ||
-    (mutation.target instanceof Element && transparentElements.has(mutation.target))
+    (target instanceof Element && revealTargets.get(target.ownerDocument)?.has(target) === true)
   );
 }
 
@@ -46,6 +61,12 @@ export function isNonReadingElement(element: HTMLElement, translationClass: stri
 }
 
 export function isVisibleForReading(element: HTMLElement, { allowContents = false } = {}): boolean {
+  const visible = hasVisibleReadingBox(element, allowContents);
+  if (!visible && !allowContents) rememberHiddenPath(element);
+  return visible;
+}
+
+function hasVisibleReadingBox(element: HTMLElement, allowContents: boolean): boolean {
   if (hasAccessibilityOnlyAncestor(element) || hasVisuallyHiddenStyleAncestor(element)) {
     return false;
   }
@@ -87,12 +108,8 @@ function hasVisuallyHiddenStyleAncestor(element: HTMLElement): boolean {
   let current: HTMLElement | null = element;
   while (current) {
     const style = window.getComputedStyle(current);
-    if (style.opacity === "0") {
-      transparentElements.add(current);
+    if (style.opacity === "0" || style.display === "none" || hasVisuallyHiddenStyle(style))
       return true;
-    }
-    transparentElements.delete(current);
-    if (style.display === "none" || hasVisuallyHiddenStyle(style)) return true;
     // Only the first direct summary is rendered when details is closed.
     const parent: HTMLElement | null = current.parentElement;
     if (
