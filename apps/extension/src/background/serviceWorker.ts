@@ -19,6 +19,17 @@ import { installUpgradeLifecycle } from "./upgradeLifecycle";
 
 const sessionCache = new Map<string, string>();
 
+let cacheGeneration = 0;
+let pendingMutation = Promise.resolve();
+
+// Serialize storage mutations so a clear also removes writes already in progress.
+// A failed operation rejects its caller without blocking subsequent operations.
+function mutateCache(operation: () => Promise<void>): Promise<void> {
+  const result = pendingMutation.then(operation);
+  pendingMutation = result.catch(() => undefined);
+  return result;
+}
+
 installUpgradeLifecycle();
 
 chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
@@ -39,8 +50,9 @@ export async function handleMessage(message: RuntimeMessage): Promise<unknown> {
   }
 
   if (message.type === "CLEAR_CACHE") {
+    cacheGeneration += 1;
     sessionCache.clear();
-    await clearPersistentCache();
+    await mutateCache(clearPersistentCache);
     return { ok: true };
   }
 
@@ -59,6 +71,7 @@ export async function handleMessage(message: RuntimeMessage): Promise<unknown> {
 }
 
 async function translateBatch(segments: TextSegment[]): Promise<TranslateBatchResponse> {
+  const generation = cacheGeneration;
   const settings = await getSettings();
   const apiKey = normalizeApiKey(settings.apiKey);
 
@@ -66,6 +79,7 @@ async function translateBatch(segments: TextSegment[]): Promise<TranslateBatchRe
     return { ok: false, error: "Configure an API key in Margin options before translating." };
   }
 
+  if (settings.cacheMode === "persistent") await pendingMutation;
   const results: TranslationResult[] = [];
   const misses: TextSegment[] = [];
   const missKeys = new Map<string, string>();
@@ -101,10 +115,10 @@ async function translateBatch(segments: TextSegment[]): Promise<TranslateBatchRe
     for (const result of translated) {
       results.push(result);
       const cacheKey = missKeys.get(result.id);
-      if (cacheKey && settings.cacheMode !== "disabled") {
+      if (cacheKey && settings.cacheMode !== "disabled" && generation === cacheGeneration) {
         sessionCache.set(cacheKey, result.text);
         if (settings.cacheMode === "persistent") {
-          await setCachedTranslation(cacheKey, result.text);
+          await mutateCache(() => setCachedTranslation(cacheKey, result.text));
         }
       }
     }
