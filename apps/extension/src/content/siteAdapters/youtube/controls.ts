@@ -389,6 +389,7 @@ async function translateCaptionTrack(cues: YouTubeCaptionCue[], requestId: numbe
       const response: { ok?: boolean; results?: Array<{ id: string; text: string }> } =
         await chrome.runtime.sendMessage({
           type: "TRANSLATE_BATCH",
+          targetLanguage,
           segments: batch.map((cue) => ({ id: cue.id, text: cue.text }))
         });
       if (isCaptionTranslationIdle() || requestId !== activeTrackRequest || !response.ok) {
@@ -676,6 +677,7 @@ async function translateCaption(text: string): Promise<void> {
       error?: string;
     } = await chrome.runtime.sendMessage({
       type: "TRANSLATE_BATCH",
+      targetLanguage,
       segments: [{ id: "youtube-caption", text }]
     });
 

@@ -120,6 +120,19 @@ describe("insertErrorState", () => {
     expect(translation?.querySelector("button.margin-retry")?.textContent).toBe("Retry");
   });
 
+  it("removes a nested error and retry button before rechecking the source", () => {
+    const cell = document.createElement("td");
+    cell.setAttribute(RENDER_STRATEGY_ATTR, "table-cell");
+    cell.textContent = "Original cell text";
+    onRetry.mockImplementation((source) => {
+      expect(source.textContent).toBe("Original cell text");
+      expect(source.querySelector("button")).toBeNull();
+    });
+    renderer.insertErrorState([cell], "offline");
+    cell.querySelector("button")!.click();
+    expect(onRetry).toHaveBeenCalledWith(cell);
+  });
+
   it("retry button clears the translated attr and invokes onRetry with the source block", () => {
     const block = appendBlock("a");
     renderer.insertErrorState([block], "fail");

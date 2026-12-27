@@ -220,6 +220,7 @@ describe("initializeYouTubeControls", () => {
     expect(overlayHost).toBeInstanceOf(HTMLElement);
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [{ id: "youtube-caption", text: "Hello world" }]
     });
     expect(overlay?.textContent).toBe("翻譯字幕");
@@ -306,6 +307,7 @@ describe("initializeYouTubeControls", () => {
       ?.shadowRoot?.querySelector<HTMLElement>(".margin-youtube-caption");
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [
         { id: "cue-0", text: "Track one" },
         { id: "cue-1", text: "Track two" }
@@ -360,6 +362,7 @@ describe("initializeYouTubeControls", () => {
 
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [
         { id: "cue-1", text: "Current" },
         { id: "cue-2", text: "Later" },
@@ -560,6 +563,7 @@ describe("initializeYouTubeControls", () => {
 
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [{ id: "youtube-caption", text: "DOM caption" }]
     });
   });
@@ -1492,6 +1496,9 @@ it.each(["dom", "track"])(
     expect(getTranslationCallCount()).toBe(1);
     french();
     await flushPromises();
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetLanguage: "French" })
+    );
     delayed.resolve(reply("こんにちは"));
     await flushPromises();
     vi.advanceTimersByTime(200);
