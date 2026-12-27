@@ -636,6 +636,106 @@ describe("adjacent reading context", () => {
     expect(segment.contextBefore).toBe("Read this");
     expect(segment.contextAfter).toBe("Next part");
   });
+  it("looks past generated translations on each side", async () => {
+    const generated = '<div class="margin-translation">private generated text</div>';
+    const segment = await getSegment("<p>Previous</p>" + generated, generated + "<p>Next</p>");
+    expect(segment.contextBefore).toBe("Previous");
+    expect(segment.contextAfter).toBe("Next");
+  });
+
+  it("stops at an excluded original neighbor", async () => {
+    const segment = await getSegment(
+      '<p>Too far</p><nav>Hidden</nav><div class="margin-translation">UI</div>',
+      ""
+    );
+    expect(segment.contextBefore).toBeUndefined();
+  });
+
+  it("keeps editable text out of primary segments as well as context", async () => {
+    const draft = "This private draft is long enough to be selected as a paragraph.";
+    await getSegment(
+      "<div contenteditable><p>" + draft + "</p></div>",
+      '<p>Another paragraph with a nested <span role="textbox">' + draft + "</span></p>"
+    );
+    const segments = sendMessageMock.mock.calls.flatMap(([message]) =>
+      message.type === "TRANSLATE_BATCH" ? message.segments : []
+    );
+    expect(segments.map((segment) => segment.text)).toEqual([SAMPLE_PARAGRAPH]);
+    expect(JSON.stringify(segments)).not.toContain(draft);
+  });
+
+  it("retains the following context on retry", async () => {
+    const requests: TextSegment[] = [];
+    useRouter({
+      translateBatch: ([segment]) => {
+        requests.push(segment);
+        return { ok: false, error: "Try again" };
+      }
+    });
+    await getSegment("", "<div>Next</div>");
+    await vi.waitFor(() => expect(document.querySelector(".margin-retry")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".margin-retry")!.click();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests.map((s) => s.contextAfter)).toEqual(["Next", "Next"]);
+  });
+
+  it("keeps inline words and punctuation intact and separates blocks", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.matches("em,span,br")) style.display = "inline";
+      return style;
+    });
+    const segment = await getSegment(
+      "<div>inter<em>national</em> travel<br>today</div>",
+      "<div>中<span>文</span>。<div>Next</div>line</div>"
+    );
+    expect(segment.contextBefore).toBe("international travel today");
+    expect(segment.contextAfter).toBe("中文。 Next line");
+  });
+
+  it.each([
+    "contenteditable",
+    'contenteditable="plaintext-only"',
+    'role="form"',
+    'role="textbox"',
+    'role="searchbox"'
+  ])("excludes %s on neighbors and nested controls", async (attr) => {
+    const draft = "<div " + attr + "><span>private draft</span></div>";
+    const segment = await getSegment(draft, "<div>Read " + draft + "this</div>");
+    expect(segment.contextBefore).toBeUndefined();
+    expect(segment.contextAfter).toBe("Read this");
+  });
+
+  it("includes visible display: contents but skips hidden descendants", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.matches(".contents")) {
+        style.display = "contents";
+        Object.defineProperty(element, "offsetParent", { configurable: true, value: null });
+      }
+      return style;
+    });
+    const wrapper = '<div class="contents">Read <span hidden>secret</span>this</div>';
+    const segment = await getSegment(wrapper, "<div>" + wrapper + "</div>");
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBe("Read this");
+  });
+
+  it("keeps a read-only neighbor but rejects content hidden by a wrapper", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.matches(".transparent")) style.opacity = "0";
+      if (element.matches(".contents")) style.display = "contents";
+      return style;
+    });
+    const segment = await getSegment(
+      '<div contenteditable="false">Read this</div>',
+      '<div class="transparent"><div class="contents">Hidden</div></div>'
+    );
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBeUndefined();
+  });
+
   it("bounds each side independently", async () => {
     const segment = await getSegment(
       "<p>" + "A".repeat(300) + "</p>",
