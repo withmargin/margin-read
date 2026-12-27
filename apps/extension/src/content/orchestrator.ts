@@ -87,7 +87,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   let debugState: PageDebugState = createDebugState();
 
   const blockMap = new Map<string, HTMLElement>();
-  const candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
+  let candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
+  let queueIds = new WeakMap<HTMLElement, string>();
   const queue = new TranslationQueue<HTMLElement>({
     batchSize: BATCH_SIZE,
     concurrency: CONCURRENCY,
@@ -175,12 +176,14 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     viewportObserver?.disconnect();
     viewportObserver = undefined;
     document.querySelectorAll(`.${TRANSLATION_CLASS}`).forEach((node) => node.remove());
-    document.querySelectorAll(`[${TRANSLATED_ATTR}]`).forEach((node) => {
+    blockMap.forEach((node) => {
       node.removeAttribute(TRANSLATED_ATTR);
       node.removeAttribute(BLOCK_ID_ATTR);
       node.removeAttribute(RENDER_STRATEGY_ATTR);
     });
     blockMap.clear();
+    candidateByElement = new WeakMap();
+    queueIds = new WeakMap();
     debugState = createDebugState();
     debugState.debugMode = debugMode;
     debugState.enabled = false;
@@ -226,8 +229,10 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   async function translateBlocks(blocks: HTMLElement[]): Promise<void> {
     const activeRunId = runId;
     const segments = blocks.map((element) => {
-      const id = element.getAttribute(BLOCK_ID_ATTR) ?? `block-${nextId++}`;
+      const id = getQueueId(element);
       element.setAttribute(BLOCK_ID_ATTR, id);
+      const candidate = candidateByElement.get(element);
+      if (candidate) element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       element.setAttribute(TRANSLATED_ATTR, "pending");
       blockMap.set(id, element);
       return {
@@ -311,12 +316,19 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     );
   }
 
+  // Keep identity off the page until a block actually starts translating.
+  function getQueueId(element: HTMLElement): string {
+    const existing = queueIds.get(element);
+    if (existing) return existing;
+    const id = `block-${nextId++}`;
+    queueIds.set(element, id);
+    return id;
+  }
+
   function createQueueItem(candidate: BlockCandidate): TranslationQueueItem<HTMLElement> {
     const { element } = candidate;
-    const id = element.getAttribute(BLOCK_ID_ATTR) ?? `block-${nextId++}`;
-    element.setAttribute(BLOCK_ID_ATTR, id);
     return {
-      id,
+      id: getQueueId(element),
       priority: getQueuePriority(element),
       contentPriority: candidate.priority,
       distance: getViewportDistance(element),
@@ -411,7 +423,6 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
 
   function rememberCandidates(candidates: BlockCandidate[]): void {
     for (const candidate of candidates) {
-      candidate.element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       candidateByElement.set(candidate.element, candidate);
     }
   }

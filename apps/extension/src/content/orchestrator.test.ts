@@ -683,3 +683,30 @@ describe("translation request lifecycle", () => {
     );
   });
 });
+
+it("leaves no markers on active, queued or deferred paragraphs across restarts", async () => {
+  const article =
+    '<main data-original="yes">' + ("<p>" + SAMPLE_PARAGRAPH + "</p>").repeat(90) + "</main>";
+  seedDocument(article);
+  const delayed = createDeferred<unknown>();
+  useRouter({ translateBatch: () => delayed.promise });
+  const app = createTestOrchestrator();
+  await app.setEnabled(true);
+  expect(app.getDebugState().detectedBlocks).toBe(90);
+  expect(app.getDebugState().queueSize).toBeGreaterThan(0);
+  await app.setEnabled(false);
+  delayed.resolve({ ok: true, results: [] });
+  expect(
+    document.querySelectorAll(
+      "[data-margin-block-id],[data-margin-render-strategy],[data-margin-translated],.margin-translation"
+    )
+  ).toHaveLength(0);
+  expect(document.body.innerHTML).toBe(article);
+  useRouter();
+  await app.setEnabled(true);
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('[data-margin-translated="done"]')).toHaveLength(80)
+  );
+  await app.setEnabled(false);
+  expect(document.body.innerHTML).toBe(article);
+});
