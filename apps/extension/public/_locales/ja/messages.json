@@ -143,6 +143,9 @@
   "sourceSpecificHint": {
     "message": "翻訳するページの大半が同じ元言語の場合だけ使用してください。"
   },
+  "statusCacheClearFailed": {
+    "message": "キャッシュを消去できませんでした。もう一度「キャッシュを消去」を押してください。"
+  },
   "statusCacheCleared": {
     "message": "翻訳キャッシュを消去しました。"
   },
@@ -159,6 +162,9 @@
   },
   "statusModelsFailed": {
     "message": "モデル一覧を取得できませんでした。"
+  },
+  "statusSettingsSaveFailed": {
+    "message": "設定を保存できませんでした。もう一度お試しください。"
   },
   "statusSettingsSaved": {
     "message": "設定を保存しました。"

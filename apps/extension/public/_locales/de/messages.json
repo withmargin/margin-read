@@ -143,6 +143,9 @@
   "sourceSpecificHint": {
     "message": "Nur verwenden, wenn jede uebersetzte Seite groesstenteils dieselbe Quellsprache hat."
   },
+  "statusCacheClearFailed": {
+    "message": "Der Cache konnte nicht geleert werden. Versuche es erneut über „Cache leeren“."
+  },
   "statusCacheCleared": {
     "message": "Uebersetzungs-Cache geleert."
   },
@@ -159,6 +162,9 @@
   },
   "statusModelsFailed": {
     "message": "Modelle konnten nicht abgerufen werden."
+  },
+  "statusSettingsSaveFailed": {
+    "message": "Die Einstellungen konnten nicht gespeichert werden. Bitte erneut versuchen."
   },
   "statusSettingsSaved": {
     "message": "Einstellungen gespeichert."

@@ -143,6 +143,9 @@
   "sourceSpecificHint": {
     "message": "只有在每个翻译页面大多都是同一种来源语言时才需要使用。"
   },
+  "statusCacheClearFailed": {
+    "message": "未能清除缓存。请再次点击“清除缓存”。"
+  },
   "statusCacheCleared": {
     "message": "翻译缓存已清除。"
   },
@@ -159,6 +162,9 @@
   },
   "statusModelsFailed": {
     "message": "无法获取模型列表。"
+  },
+  "statusSettingsSaveFailed": {
+    "message": "未能保存设置，请重试。"
   },
   "statusSettingsSaved": {
     "message": "设置已保存。"

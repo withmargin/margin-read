@@ -143,6 +143,9 @@
   "sourceSpecificHint": {
     "message": "Úsalo solo si cada página que traduces usa principalmente el mismo idioma de origen."
   },
+  "statusCacheClearFailed": {
+    "message": "No se pudo borrar la caché. Pulsa «Borrar caché» de nuevo."
+  },
   "statusCacheCleared": {
     "message": "Caché de traducción borrada."
   },
@@ -159,6 +162,9 @@
   },
   "statusModelsFailed": {
     "message": "No se pudieron obtener los modelos."
+  },
+  "statusSettingsSaveFailed": {
+    "message": "No se pudieron guardar los ajustes. Inténtalo de nuevo."
   },
   "statusSettingsSaved": {
     "message": "Ajustes guardados."

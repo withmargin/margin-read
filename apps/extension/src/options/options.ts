@@ -40,16 +40,19 @@ async function initialize(): Promise<void> {
     const nextSettings = readForm();
     void saveSettingsWithCachePrivacy(currentCacheMode, nextSettings, {
       saveSettings,
-      clearPersistentCache: () => chrome.runtime.sendMessage({ type: "CLEAR_CACHE" })
-    }).then((cacheMode) => {
-      currentCacheMode = cacheMode;
-      setStatus(msg("statusSettingsSaved"));
-    });
+      clearPersistentCache: clearCache
+    })
+      .then(({ cacheMode, clearFailed }) => {
+        currentCacheMode = cacheMode;
+        const saved = msg("statusSettingsSaved");
+        setStatus(clearFailed ? [saved, msg("statusCacheClearFailed")].join(" ") : saved);
+      })
+      .catch(() => setStatus(msg("statusSettingsSaveFailed")));
   });
 
   clearCacheButton?.addEventListener("click", () => {
-    void chrome.runtime.sendMessage({ type: "CLEAR_CACHE" }).then(() => {
-      setStatus(msg("statusCacheCleared"));
+    void clearCache().then((cleared) => {
+      setStatus(msg(cleared ? "statusCacheCleared" : "statusCacheClearFailed"));
     });
   });
 
@@ -117,5 +120,16 @@ function initializeSourceLanguage(initialValue: string): void {
 function setStatus(message: string): void {
   if (statusEl) {
     statusEl.textContent = message;
+  }
+}
+
+async function clearCache(): Promise<boolean> {
+  try {
+    const response: { ok: boolean } | undefined = await chrome.runtime.sendMessage({
+      type: "CLEAR_CACHE"
+    });
+    return response?.ok === true;
+  } catch {
+    return false;
   }
 }

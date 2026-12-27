@@ -26,17 +26,17 @@ describe("cache privacy settings", () => {
       }),
       clearPersistentCache: vi.fn(() => {
         calls.push("clear");
-        return Promise.resolve();
+        return Promise.resolve(true);
       })
     });
 
-    expect(nextMode).toBe("session");
+    expect(nextMode).toEqual({ cacheMode: "session", clearFailed: false });
     expect(calls).toEqual(["save", "clear"]);
   });
 
   it("keeps cache entries when persistent mode stays enabled", async () => {
     const settings = { ...DEFAULT_SETTINGS, cacheMode: "persistent" as const };
-    const clearPersistentCache = vi.fn(() => Promise.resolve());
+    const clearPersistentCache = vi.fn(() => Promise.resolve(true));
 
     await saveSettingsWithCachePrivacy("persistent", settings, {
       saveSettings: vi.fn(() => Promise.resolve()),

@@ -145,6 +145,9 @@
   "sourceSpecificHint": {
     "message": "Use this only when every page you translate is mostly the same source language."
   },
+  "statusCacheClearFailed": {
+    "message": "Could not clear the cache. Try Clear cache again."
+  },
   "statusCacheCleared": {
     "message": "Translation cache cleared."
   },
@@ -161,6 +164,9 @@
   },
   "statusModelsFailed": {
     "message": "Could not fetch models."
+  },
+  "statusSettingsSaveFailed": {
+    "message": "Could not save settings. Please try again."
   },
   "statusSettingsSaved": {
     "message": "Settings saved."
