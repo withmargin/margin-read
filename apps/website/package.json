@@ -11,6 +11,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
+    "check:site": "node scripts/check-locales.mjs && pnpm check && pnpm build && node scripts/check-pages.mjs",
     "clean": "rm -rf dist .astro public/og.png",
     "deploy": "pnpm build && wrangler deploy",
     "deploy:dry-run": "pnpm build && wrangler deploy --dry-run",

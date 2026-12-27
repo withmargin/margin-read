@@ -12,6 +12,7 @@
     "check:extension": "pnpm --filter @margin/extension check:extension",
     "check:release-readiness": "pnpm --filter @margin/extension run check:release-readiness",
     "check:release-version": "pnpm --filter @margin/extension run check:release-version",
+    "check:website": "pnpm --filter @margin/website check:site",
     "clean": "pnpm -r clean",
     "fixture:capture": "pnpm --filter @margin/extension run fixture:capture",
     "fmt": "oxfmt",
