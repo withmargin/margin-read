@@ -285,3 +285,39 @@ describe("installFloatingButton", () => {
     expect(onPositionChange.mock.calls[0][0]).toBeCloseTo(1, 5);
   });
 });
+
+it("drops drag listeners on dispose and remounts without duplicate callbacks", () => {
+  const changed = vi.fn();
+  handle = installFloatingButton({
+    document,
+    initialEnabled: false,
+    onToggle,
+    onPositionChange: changed
+  });
+  handle.syncFromSettings({ showFloatingButton: true });
+  getPrimaryButton()!.dispatchEvent(pointerEvent("pointerdown", 361));
+  document.dispatchEvent(pointerEvent("pointermove", 450));
+  handle.dispose();
+  document.dispatchEvent(pointerEvent("pointerup", 450));
+  expect(changed).not.toHaveBeenCalled();
+  handle = installFloatingButton({
+    document,
+    initialEnabled: false,
+    onToggle,
+    onPositionChange: changed
+  });
+  handle.syncFromSettings({ showFloatingButton: true });
+  getPrimaryButton()!.dispatchEvent(pointerEvent("pointerdown", 361));
+  document.dispatchEvent(pointerEvent("pointermove", 510));
+  document.dispatchEvent(pointerEvent("pointerup", 510));
+  expect(changed).toHaveBeenCalledOnce();
+  const top = getHost()!.style.top;
+  const height = vi.spyOn(window, "innerHeight", "get").mockReturnValue(400);
+  try {
+    window.dispatchEvent(new Event("resize"));
+    expect(getHost()!.style.top).not.toBe(top);
+    expect(parseFloat(getHost()!.style.top)).toBeLessThanOrEqual(346);
+  } finally {
+    height.mockRestore();
+  }
+});
