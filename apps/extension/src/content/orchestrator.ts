@@ -512,25 +512,33 @@ function getSiblingText(
   element: HTMLElement,
   key: "previousElementSibling" | "nextElementSibling"
 ): string | undefined {
-  const sibling = element[key];
+  let sibling = element[key];
+  // A previous batch or the current block's retry UI can sit between originals.
+  while (sibling?.classList.contains(TRANSLATION_CLASS)) sibling = sibling[key];
   if (!canReadContext(sibling)) return undefined;
 
-  // Reject entire excluded subtrees before reading any of their text.
-  const walker = document.createTreeWalker(
-    sibling,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    {
-      acceptNode(node) {
-        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-        return canReadContext(node) ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+  let text = "";
+  function separate(): void {
+    if (text && !text.endsWith(" ")) text += " ";
+  }
+  function appendChildren(parent: HTMLElement): void {
+    for (const node of parent.childNodes) {
+      if (text.length >= 280) break;
+      if (node.nodeType === Node.TEXT_NODE) {
+        // Collapse whitespace without trimming the boundary between inline nodes.
+        text = (text + node.nodeValue).replace(/\s+/g, " ").trimStart();
+      } else if (canReadContext(node)) {
+        const display = window.getComputedStyle(node).display;
+        const boundary =
+          node.tagName === "BR" || (!display.startsWith("inline") && display !== "contents");
+        if (boundary) separate();
+        appendChildren(node);
+        if (boundary) separate();
       }
     }
-  );
-  let text = "";
-  while (text.length < 280 && walker.nextNode()) {
-    text = normalizeText(text + " " + walker.currentNode.nodeValue);
   }
-  return text.slice(0, 280) || undefined;
+  appendChildren(sibling);
+  return text.slice(0, 280).trimEnd() || undefined;
 }
 
 function canReadContext(node: Node | null): node is HTMLElement {
@@ -540,7 +548,7 @@ function canReadContext(node: Node | null): node is HTMLElement {
       "[data-margin-root], [data-margin-floating-controls], [data-margin-youtube-control], [data-margin-youtube-caption-overlay]"
     ) &&
     !isNonReadingElement(node, TRANSLATION_CLASS) &&
-    isVisibleForReading(node)
+    isVisibleForReading(node, { allowContents: true })
   );
 }
 
