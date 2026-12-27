@@ -189,6 +189,19 @@ Run tests with coverage:
 pnpm test
 ```
 
+One test run produces two reports in `apps/extension/coverage/`. CI publishes both
+as the `extension-coverage` artifact.
+
+- `coverage-summary.json` includes every TypeScript source under `src/`, including
+  unimported entry points. Only tests and type declarations are excluded.
+- `core-summary.json` covers background, shared and content modules except the
+  content script entry point. It enforces 95% lines, statements and functions
+  and 90% branches.
+
+Raise whole-extension thresholds as entry tests land. The first target is 92%
+lines, statements and functions and 87% branches. The final target matches core.
+Keep the enforced floors in `apps/extension/vitest.config.ts` in sync with progress.
+
 Build the extension:
 
 ```sh
