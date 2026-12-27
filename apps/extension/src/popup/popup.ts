@@ -1,12 +1,6 @@
+import { sendPage } from "../shared/messaging";
 import { applyI18n, msg } from "../shared/i18n";
-import type { PageDebugState } from "../shared/types";
-
-interface PageStateResponse {
-  ok: boolean;
-  enabled?: boolean;
-  error?: string;
-  debug?: PageDebugState;
-}
+import type { PageDebugState, PageMessage, Reply } from "../shared/types";
 
 const statusEl = document.querySelector<HTMLParagraphElement>("#status");
 const toggleButton = document.querySelector<HTMLButtonElement>("#toggle");
@@ -53,13 +47,15 @@ async function sendToggle(nextEnabled: boolean): Promise<void> {
   }
 }
 
-async function sendToActiveTab(message: unknown): Promise<PageStateResponse | undefined> {
+async function sendToActiveTab(
+  message: PageMessage
+): Promise<Reply<PageMessage["type"]> | undefined> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab?.id === undefined) {
       return undefined;
     }
-    return await chrome.tabs.sendMessage(tab.id, message);
+    return await sendPage(tab.id, message);
   } catch {
     return { ok: false, error: msg("popupCannotTranslate") };
   }

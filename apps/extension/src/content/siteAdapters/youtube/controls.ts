@@ -1,3 +1,4 @@
+import { sendWorker } from "../../../shared/messaging";
 import { SETTINGS_KEY } from "../../../shared/defaults";
 import type { ExtensionSettings } from "../../../shared/types";
 import {
@@ -41,11 +42,6 @@ let captionTrackCues: YouTubeCaptionCue[] = [];
 const translatedTrackCues = new Map<string, string>();
 const captionTranslationCache = new Map<string, string>();
 
-interface SettingsResponse {
-  ok: boolean;
-  settings?: Partial<ExtensionSettings>;
-}
-
 export function initializeYouTubeControls(): void {
   if (!isYouTubePage()) {
     return;
@@ -83,8 +79,8 @@ function setTargetLanguage(language: string): void {
 async function loadTargetLanguage(): Promise<void> {
   const revision = languageRevision;
   try {
-    const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
-    if (revision === languageRevision && response.settings?.targetLanguage) {
+    const response = await sendWorker({ type: "GET_SETTINGS" });
+    if (response.ok && revision === languageRevision && response.settings?.targetLanguage) {
       setTargetLanguage(response.settings.targetLanguage);
     }
   } catch {
@@ -366,15 +362,14 @@ async function translateCaptionTrack(cues: YouTubeCaptionCue[], requestId: numbe
     }
 
     try {
-      const response: { ok?: boolean; results?: Array<{ id: string; text: string }> } =
-        await chrome.runtime.sendMessage({
-          type: "TRANSLATE_BATCH",
-          segments: batch.map((cue) => ({ id: cue.id, text: cue.text }))
-        });
+      const response = await sendWorker({
+        type: "TRANSLATE_BATCH",
+        segments: batch.map((cue) => ({ id: cue.id, text: cue.text }))
+      });
       if (isCaptionTranslationIdle() || requestId !== activeTrackRequest || !response.ok) {
         return;
       }
-      for (const result of response.results ?? []) {
+      for (const result of response.results) {
         translatedTrackCues.set(result.id, result.text);
       }
       renderTrackCaptionAtCurrentTime();
@@ -650,11 +645,7 @@ async function translateCaption(text: string): Promise<void> {
   renderCaptionOverlay("");
 
   try {
-    const response: {
-      ok?: boolean;
-      results?: Array<{ id: string; text: string }>;
-      error?: string;
-    } = await chrome.runtime.sendMessage({
+    const response = await sendWorker({
       type: "TRANSLATE_BATCH",
       segments: [{ id: "youtube-caption", text }]
     });
@@ -663,15 +654,17 @@ async function translateCaption(text: string): Promise<void> {
       return;
     }
 
-    const translatedText = response.results?.find(
-      (result) => result.id === "youtube-caption"
-    )?.text;
-    if (response.ok && translatedText) {
+    if (!response.ok) {
+      renderCaptionOverlay(response.error);
+      return;
+    }
+    const translatedText = response.results.find((result) => result.id === "youtube-caption")?.text;
+    if (translatedText) {
       setCachedCaptionTranslation(text, translatedText);
       renderCaptionOverlay(translatedText);
       return;
     }
-    renderCaptionOverlay(response.error || "Caption translation failed.");
+    renderCaptionOverlay("Caption translation failed.");
   } catch (error) {
     if (captionMode !== "idle" && requestId === activeCaptionRequest) {
       renderCaptionOverlay(error instanceof Error ? error.message : "Caption translation failed.");

@@ -1,3 +1,4 @@
+import { sendWorker } from "../shared/messaging";
 import { DEFAULT_SETTINGS, SETTINGS_KEY } from "../shared/defaults";
 import { applyI18n, msg } from "../shared/i18n";
 import { getSettings, getStoredSettings, saveSettings } from "../shared/storage";
@@ -125,7 +126,7 @@ function setStatus(message: string): void {
 
 async function clearCache(): Promise<boolean> {
   try {
-    const response: { ok: boolean } | undefined = await chrome.runtime.sendMessage({
+    const response = await sendWorker({
       type: "CLEAR_CACHE"
     });
     return response?.ok === true;

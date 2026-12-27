@@ -273,7 +273,9 @@ describe("createOrchestrator — provider-specific queue", () => {
 
       await orchestrator.setEnabled(true);
       await vi.waitFor(() => {
-        expect(document.querySelectorAll(`p[${TRANSLATED_ATTR}="done"]`).length).toBeGreaterThan(0);
+        expect(document.querySelectorAll(`p[${TRANSLATED_ATTR}="done"]`).length).toBe(
+          paragraphs.length
+        );
       });
 
       const batches = sendMessageMock.mock.calls

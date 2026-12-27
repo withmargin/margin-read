@@ -1,10 +1,11 @@
+import { sendWorker } from "../shared/messaging";
 import { isLocalTranslationProvider } from "../shared/localProviders";
 import { normalizeText } from "../shared/text";
 import type {
   ExtensionSettings,
   PageDebugState,
   TranslationProviderId,
-  TranslationResult
+  TranslateBatchResponse
 } from "../shared/types";
 import type { BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
@@ -43,17 +44,6 @@ const PROVIDER_DISPLAY_NAMES: Record<TranslationProviderId, string> = {
   "openai-compatible": "OpenAI Compatible",
   "anthropic-compatible": "Anthropic Compatible"
 };
-
-interface TranslationBatchResponse {
-  ok: boolean;
-  results?: TranslationResult[];
-  error?: string;
-}
-
-interface SettingsResponse {
-  ok: boolean;
-  settings?: Partial<ExtensionSettings>;
-}
 
 export interface ContentOrchestrator {
   setEnabled(nextEnabled: boolean): Promise<void>;
@@ -125,7 +115,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     observer?.disconnect();
     observer = undefined;
     try {
-      const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
+      const response = await sendWorker({ type: "GET_SETTINGS" });
+      if (!response.ok) throw new Error(response.error);
       displayStyle = response.settings?.displayStyle ?? "balanced";
       showTranslationLabel = response.settings?.showTranslationLabel ?? false;
       targetLanguage = response.settings?.targetLanguage ?? targetLanguage;
@@ -246,11 +237,11 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     renderer.insertPendingState(blocks);
     updateDebugCounts();
 
-    let response: TranslationBatchResponse;
+    let response: TranslateBatchResponse;
     const requestStartedAt = Date.now();
     recordProviderRequestStarted(requestStartedAt);
     try {
-      response = await chrome.runtime.sendMessage({
+      response = await sendWorker({
         type: "TRANSLATE_BATCH",
         segments
       });
@@ -266,7 +257,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     }
     recordProviderRequestFinished(requestStartedAt);
 
-    if (!response.ok || !response.results) {
+    if (!response.ok) {
       const message = response.error ?? "Translation failed.";
       recordError(message);
       renderer.insertErrorState(blocks, message);

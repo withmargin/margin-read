@@ -63,12 +63,6 @@ export interface TranslateBatchRequest {
   segments: TextSegment[];
 }
 
-export interface TranslateBatchResponse {
-  ok: boolean;
-  results?: TranslationResult[];
-  error?: string;
-}
-
 export interface PageDebugState {
   debugMode: boolean;
   enabled: boolean;
@@ -95,10 +89,27 @@ export interface PageDebugState {
   sampleText?: string;
 }
 
-export type RuntimeMessage =
+export type WorkerMessage =
   | TranslateBatchRequest
   | { type: "GET_SETTINGS" }
   | { type: "LIST_MODELS"; settings: ExtensionSettings }
-  | { type: "TOGGLE_TRANSLATION"; enabled?: boolean }
-  | { type: "GET_PAGE_STATE" }
   | { type: "CLEAR_CACHE" };
+
+export type PageMessage =
+  | { type: "TOGGLE_TRANSLATION"; enabled?: boolean }
+  | { type: "GET_PAGE_STATE" };
+export type RuntimeMessage = WorkerMessage | PageMessage;
+
+type PageState = { enabled: boolean; debug?: PageDebugState };
+interface MessageData {
+  GET_SETTINGS: { settings?: Partial<ExtensionSettings> };
+  CLEAR_CACHE: Record<never, never>;
+  TRANSLATE_BATCH: { results: TranslationResult[] };
+  LIST_MODELS: { models: ProviderModel[] };
+  GET_PAGE_STATE: PageState;
+  TOGGLE_TRANSLATION: PageState;
+}
+export type Reply<K extends RuntimeMessage["type"]> =
+  | ({ ok: true } & MessageData[K])
+  | { ok: false; error: string };
+export type TranslateBatchResponse = Reply<"TRANSLATE_BATCH">;
