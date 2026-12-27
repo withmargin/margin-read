@@ -166,6 +166,7 @@ function createTranslationRun(client: TranslationClient) {
         scanAndQueue();
       }, 600);
     });
+    observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
     observer.observe(document.body, {
       childList: true,
       subtree: true,

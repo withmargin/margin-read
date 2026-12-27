@@ -9,6 +9,7 @@ import {
 import type { QueuePriority } from "./translationQueue";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
+  beginVisibilityScan,
   isNonReadingElement,
   isVisibleForReading,
   mayRevealReadingContent
@@ -19,6 +20,7 @@ const MIN_TEXT_LENGTH = 24;
 const NEAR_VIEWPORT_MULTIPLIER = 1.5;
 const FLOATING_HOST_ATTR = "data-margin-floating-controls";
 export function scanBlocks(document: Document, x?: ContentSettings["siteAdapters"]["x"]) {
+  beginVisibilityScan(document);
   const textBlockOptions = {
     minTextLength: MIN_TEXT_LENGTH,
     translatedAttr: TRANSLATED_ATTR,
