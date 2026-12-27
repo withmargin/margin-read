@@ -57,7 +57,7 @@ export async function handleMessage(message: RuntimeMessage): Promise<unknown> {
   }
 
   if (message.type === "TRANSLATE_BATCH") {
-    return translateBatch(message.segments);
+    return translateBatch(message.segments, message.targetLanguage);
   }
 
   if (message.type === "LIST_MODELS") {
@@ -70,9 +70,13 @@ export async function handleMessage(message: RuntimeMessage): Promise<unknown> {
   return { ok: false, error: `Unsupported runtime message: ${getRuntimeMessageType(message)}.` };
 }
 
-async function translateBatch(segments: TextSegment[]): Promise<TranslateBatchResponse> {
+async function translateBatch(
+  segments: TextSegment[],
+  targetLanguage?: string
+): Promise<TranslateBatchResponse> {
   const generation = cacheGeneration;
-  const settings = await getSettings();
+  const stored = await getSettings();
+  const settings = targetLanguage ? { ...stored, targetLanguage } : stored;
   const apiKey = normalizeApiKey(settings.apiKey);
 
   if (!apiKey && !isLocalTranslationProvider(settings.provider)) {
