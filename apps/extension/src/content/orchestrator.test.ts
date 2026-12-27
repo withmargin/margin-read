@@ -597,3 +597,50 @@ describe("createOrchestrator — debug state plumbing", () => {
     });
   });
 });
+
+describe("adjacent reading context", () => {
+  function getSegment(before: string, after: string) {
+    seedDocument("<main>" + before + "<p>" + SAMPLE_PARAGRAPH + "</p>" + after + "</main>");
+    const orchestrator = createTestOrchestrator();
+    return orchestrator.setEnabled(true).then(() => {
+      const message = sendMessageMock.mock.calls.find(
+        ([msg]) => msg.type === "TRANSLATE_BATCH"
+      )?.[0];
+      if (message?.type !== "TRANSLATE_BATCH") throw new Error("Expected a translation request");
+      return message.segments.find((segment) => segment.text === SAMPLE_PARAGRAPH)!;
+    });
+  }
+
+  it.each([
+    "nav",
+    "form",
+    "pre",
+    "code",
+    "button",
+    "span hidden",
+    'span aria-hidden="true"',
+    'div class="margin-translation"',
+    "div data-margin-floating-controls"
+  ])("excludes %s on either side", async (tag) => {
+    const neighbor = "<" + tag + ">excluded</" + tag.split(" ")[0] + ">";
+    const segment = await getSegment(neighbor, neighbor);
+    expect(segment.contextBefore).toBeUndefined();
+    expect(segment.contextAfter).toBeUndefined();
+  });
+  it("keeps readable text while excluding nested controls and hidden text", async () => {
+    const segment = await getSegment(
+      "<div>Read <em>this</em><button>skip</button></div>",
+      "<div><span hidden>hidden</span>Next <code>ignore</code> part</div>"
+    );
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBe("Next part");
+  });
+  it("bounds each side independently", async () => {
+    const segment = await getSegment(
+      "<p>" + "A".repeat(300) + "</p>",
+      "<p>" + "B".repeat(300) + "</p>"
+    );
+    expect(segment.contextBefore).toBe("A".repeat(280));
+    expect(segment.contextAfter).toBe("B".repeat(280));
+  });
+});

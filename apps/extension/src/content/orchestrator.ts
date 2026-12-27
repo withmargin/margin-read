@@ -9,6 +9,7 @@ import type {
 import type { BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
+import { isNonReadingElement, isVisibleForReading } from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
 import { getTranslationLabel } from "../shared/translationLabel";
@@ -508,11 +509,35 @@ function getSiblingText(
   key: "previousElementSibling" | "nextElementSibling"
 ): string | undefined {
   const sibling = element[key];
-  if (!(sibling instanceof HTMLElement)) {
-    return undefined;
+  if (!canReadContext(sibling)) return undefined;
+
+  // Reject entire excluded subtrees before reading any of their text.
+  const walker = document.createTreeWalker(
+    sibling,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return canReadContext(node) ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
+      }
+    }
+  );
+  let text = "";
+  while (text.length < 280 && walker.nextNode()) {
+    text = normalizeText(text + " " + walker.currentNode.nodeValue);
   }
-  const text = normalizeText(sibling.innerText);
-  return text.length > 0 ? text.slice(0, 280) : undefined;
+  return text.slice(0, 280) || undefined;
+}
+
+function canReadContext(node: Node | null): node is HTMLElement {
+  return (
+    node instanceof HTMLElement &&
+    !node.closest(
+      "[data-margin-root], [data-margin-floating-controls], [data-margin-youtube-control], [data-margin-youtube-caption-overlay]"
+    ) &&
+    !isNonReadingElement(node, TRANSLATION_CLASS) &&
+    isVisibleForReading(node)
+  );
 }
 
 function getSampleText(candidates: BlockCandidate[]): string | undefined {
