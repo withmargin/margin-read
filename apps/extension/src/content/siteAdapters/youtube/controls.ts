@@ -29,6 +29,7 @@ let rescanTimer: number | undefined;
 let controlHost: HTMLElement | undefined;
 let captionHost: HTMLElement | undefined;
 let targetLanguage = "English";
+let languageRevision = 0;
 let installed = false;
 let captionMode: "idle" | "bilingual" | "translated" = "idle";
 let lastCaptionText = "";
@@ -60,11 +61,32 @@ export function initializeYouTubeControls(): void {
   scheduleYouTubeControlScan();
 }
 
+function setTargetLanguage(language: string): void {
+  if (language === targetLanguage) return;
+  targetLanguage = language;
+  updateControlState();
+  if (captionMode === "idle") return;
+
+  activeCaptionRequest += 1;
+  lastCaptionText = "";
+  renderCaptionOverlay("");
+  // Track discovery is language independent. Reuse loaded cues and the playback timer.
+  if (captionTrackCues.length > 0) {
+    activeTrackRequest += 1;
+    translatedTrackCues.clear();
+    void translateCaptionTrack(captionTrackCues, activeTrackRequest);
+  } else {
+    refreshCaptionTranslation();
+  }
+}
+
 async function loadTargetLanguage(): Promise<void> {
+  const revision = languageRevision;
   try {
     const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
-    targetLanguage = response.settings?.targetLanguage || targetLanguage;
-    updateControlState();
+    if (revision === languageRevision && response.settings?.targetLanguage) {
+      setTargetLanguage(response.settings.targetLanguage);
+    }
   } catch {
     updateControlState();
   }
@@ -92,8 +114,8 @@ function installObservers(): void {
     }
     const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ExtensionSettings> | undefined;
     if (nextSettings?.targetLanguage) {
-      targetLanguage = nextSettings.targetLanguage;
-      updateControlState();
+      languageRevision += 1;
+      setTargetLanguage(nextSettings.targetLanguage);
     }
   });
 }
@@ -120,6 +142,7 @@ export function resetYouTubeControlsForTests(): void {
     window.removeEventListener("popstate", scheduleYouTubeControlScan);
     installed = false;
   }
+  languageRevision += 1;
   targetLanguage = "English";
   captionMode = "idle";
   activeCaptionRequest = 0;
@@ -308,6 +331,7 @@ async function startCaptionTrackPipeline(): Promise<void> {
       renderNoCaptionSourceNotice();
       return;
     }
+    activeCaptionRequest += 1;
     captionTrackCues = cues;
     startCaptionPlayback();
     void translateCaptionTrack(cues, requestId);

@@ -1,3 +1,4 @@
+import { createDeferred } from "../../../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_KEY } from "../../../shared/defaults";
 import { initializeYouTubeControls, resetYouTubeControlsForTests } from "./controls";
@@ -1438,3 +1439,64 @@ function setPageUrl(url: string): void {
   };
   windowWithHappyDom.happyDOM?.setURL(url);
 }
+
+it.each(["dom", "track"])(
+  "refreshes %s captions and ignores late results after language changes",
+  async (source) => {
+    const track = source === "track";
+    const host = track ? await mountYouTubeControlWithTrack() : await mountYouTubeControl();
+    if (track) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: () =>
+            Promise.resolve(
+              JSON.stringify({
+                events: [{ tStartMs: 0, dDurationMs: 5000, segs: [{ utf8: "Hello" }] }]
+              })
+            )
+        })
+      );
+    } else {
+      document
+        .querySelector(".html5-video-player")!
+        .insertAdjacentHTML(
+          "beforeend",
+          '<div class="ytp-caption-window-container"><span class="ytp-caption-segment">Hello</span></div>'
+        );
+    }
+    const delayed = createDeferred<unknown>();
+    const reply = (text: string) => ({
+      ok: true,
+      results: [{ id: track ? "cue-0" : "youtube-caption", text }]
+    });
+    sendMessage
+      .mockClear()
+      .mockImplementationOnce(() => delayed.promise)
+      .mockResolvedValue(reply("Bonjour"));
+    const change = addStorageListener.mock.calls[0][0] as (
+      changes: Record<string, unknown>,
+      area: string
+    ) => void;
+    const french = () =>
+      change({ [SETTINGS_KEY]: { newValue: { targetLanguage: "French" } } }, "local");
+    host.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="bilingual"]')!.click();
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(1);
+    french();
+    await flushPromises();
+    delayed.resolve(reply("こんにちは"));
+    await flushPromises();
+    vi.advanceTimersByTime(200);
+    expect(
+      document
+        .querySelector("#margin-youtube-caption-overlay")!
+        .shadowRoot!.querySelector(".margin-youtube-caption")!.textContent
+    ).toBe("Bonjour");
+    french();
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(2);
+  }
+);
