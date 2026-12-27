@@ -162,6 +162,10 @@ describe("extraction fixtures", () => {
         ...defaultOptions,
         ...fixture.options
       });
+      const firstPass = document.body.innerHTML;
+      const rescanned = collectBlockCandidates(document, { ...defaultOptions, ...fixture.options });
+      expect(document.body.innerHTML).toBe(firstPass);
+      expect(rescanned.map((c) => c.text)).toEqual(candidates.map((c) => c.text));
       const actualBlocks = candidates.map((candidate) => ({
         text: candidate.text,
         role: candidate.role,
