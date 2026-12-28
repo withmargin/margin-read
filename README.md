@@ -213,10 +213,19 @@ pnpm --filter @margin/extension exec playwright install chromium
 pnpm test:e2e
 ```
 
+Check the website with Node 24. This compares the raw English and Traditional
+Chinese dictionaries, runs Astro diagnostics, builds the site and verifies
+the generated homepages, language switcher, legal pages and internal links
+without fetching external resources.
+
+```sh
+pnpm check:website
+```
+
 Build the extension:
 
 ```sh
-pnpm build
+pnpm build:extension
 ```
 
 The build uses Vite with the CRXJS plugin (Rolldown under the hood) and writes the unpacked extension to `apps/extension/dist/`.

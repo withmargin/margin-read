@@ -53,8 +53,8 @@ jobs:
           path: apps/extension/coverage/*-summary.json
           if-no-files-found: warn
 
-      - name: Build website
-        run: pnpm build:website
+      - name: Check website locales, Astro diagnostics and built pages
+        run: pnpm check:website
 
       - name: Build and package extension
         run: pnpm package:extension

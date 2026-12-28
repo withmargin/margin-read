@@ -1,0 +1,41 @@
+---
+import Layout from "../layouts/Layout.astro";
+import Topbar from "./Topbar.astro";
+import Hero from "./Hero.astro";
+import Demo from "./Demo.astro";
+import Features from "./Features.astro";
+import Providers from "./Providers.astro";
+import Privacy from "./Privacy.astro";
+import DisplayStyles from "./DisplayStyles.astro";
+import XOptimization from "./XOptimization.astro";
+import Tech from "./Tech.astro";
+import Honest from "./Honest.astro";
+import Pricing from "./Pricing.astro";
+import Faq from "./Faq.astro";
+import SiteFooter from "./SiteFooter.astro";
+import type { Locale } from "../i18n/utils";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+---
+
+<Layout locale={locale}>
+  <Topbar locale={locale} />
+  <main class="wrap">
+    <Hero locale={locale} />
+    <Demo locale={locale} />
+    <Features locale={locale} />
+    <Providers locale={locale} />
+    <Privacy locale={locale} />
+    <DisplayStyles locale={locale} />
+    <XOptimization locale={locale} />
+    <Tech locale={locale} />
+    <Honest locale={locale} />
+    <Pricing locale={locale} />
+    <Faq locale={locale} />
+  </main>
+  <SiteFooter locale={locale} />
+</Layout>
