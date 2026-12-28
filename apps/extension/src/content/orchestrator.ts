@@ -11,9 +11,10 @@ import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
   beginVisibilityScan,
+  hasRevealedBlock,
+  hasVisibilityCandidates,
   isNonReadingElement,
-  isVisibleForReading,
-  mayRevealReadingContent
+  isVisibleForReading
 } from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
@@ -76,7 +77,6 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   let enabled = false;
   let observer: MutationObserver | undefined;
   let viewportObserver: IntersectionObserver | undefined;
-  let pending = false;
   let nextId = 1;
   let runId = 0;
   let displayStyle: TranslationDisplayStyle = "balanced";
@@ -118,19 +118,21 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
 
     enabled = nextEnabled;
     if (enabled) {
-      await startTranslation();
+      const startId = ++runId;
+      await startTranslation(startId);
+      if (startId !== runId) return;
     } else {
       stopTranslation();
     }
     onEnabledChange(enabled);
   }
 
-  async function startTranslation(): Promise<void> {
-    runId += 1;
+  async function startTranslation(observedRun: number): Promise<void> {
     observer?.disconnect();
     observer = undefined;
     try {
       const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
+      if (observedRun !== runId) return;
       displayStyle = response.settings?.displayStyle ?? "balanced";
       showTranslationLabel = response.settings?.showTranslationLabel ?? false;
       targetLanguage = response.settings?.targetLanguage ?? targetLanguage;
@@ -155,19 +157,33 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       startViewportObserver();
       scanAndQueue();
     } catch (error: unknown) {
+      if (observedRun !== runId) return;
       recordError(error instanceof Error ? error.message : "Could not load extension settings.");
     }
+    // Coalesce style changes without forcing layout on each mutation. A DOM
+    // insertion or details toggle during the same window still needs a scan.
+    let needsScan = false;
+    let pending = false;
     observer = new MutationObserver((mutations) => {
-      if (!enabled || pending) {
-        return;
+      if (!enabled || observedRun !== runId || needsScan) return;
+      let checkVisibility = false;
+      for (const mutation of mutations) {
+        if (mutation.type === "attributes" && mutation.attributeName !== "open") {
+          checkVisibility = true;
+        } else if (mutation.attributeName === "open" || !isMarginMutation(mutation)) {
+          needsScan = true;
+          break;
+        }
       }
-      if (mutations.every(isMarginMutation)) {
-        return;
-      }
+      if (pending) return;
+      if (!needsScan && (!checkVisibility || !hasVisibilityCandidates(document))) return;
       pending = true;
       window.setTimeout(() => {
+        if (!enabled || observedRun !== runId) return;
         pending = false;
-        scanAndQueue();
+        const rescan = needsScan || hasRevealedBlock(document);
+        needsScan = false;
+        if (rescan) scanAndQueue();
       }, 600);
     });
     observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
@@ -512,7 +528,6 @@ function getViewportDistance(element: HTMLElement): number {
 }
 
 function isMarginMutation(mutation: MutationRecord): boolean {
-  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
