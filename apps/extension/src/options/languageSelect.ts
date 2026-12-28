@@ -80,7 +80,6 @@ export function initializeLanguageSelect(
     query = elements.input.value;
     activeIndex = 0;
     openListbox();
-    render();
   });
   elements.input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown") {
@@ -96,12 +95,17 @@ export function initializeLanguageSelect(
 
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      activeIndex = Math.max(activeIndex - 1, 0);
+      if (!open) {
+        openListbox();
+        activeIndex = options.length - 1;
+      } else {
+        activeIndex = Math.max(activeIndex - 1, 0);
+      }
       render();
       return;
     }
 
-    if (event.key === "Enter" && open && activeIndex >= 0) {
+    if (event.key === "Enter" && open) {
       event.preventDefault();
       const option = options[activeIndex];
       if (option) {

@@ -180,6 +180,7 @@ pnpm lint
 Run extension manifest and security checks:
 
 ```sh
+pnpm build:extension
 pnpm check:extension
 ```
 
@@ -188,6 +189,19 @@ Run tests with coverage:
 ```sh
 pnpm test
 ```
+
+One test run produces two reports in `apps/extension/coverage/`. CI publishes both
+as the `extension-coverage` artifact.
+
+- `coverage-summary.json` includes every TypeScript source under `src/`, including
+  unimported entry points. Only tests and type declarations are excluded.
+- `core-summary.json` covers background, shared and content modules except the
+  content script entry point. It enforces 95% lines, statements and functions
+  and 90% branches.
+
+Both reports now enforce the same minimums. The full extension passed the
+intermediate 92% line, statement and function target and 87% branch target
+once the popup, settings and page entry points were covered.
 
 Build the extension:
 

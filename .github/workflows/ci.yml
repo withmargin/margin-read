@@ -45,14 +45,22 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Extension security checks
-        run: pnpm check:extension
+      - name: Upload extension coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: extension-coverage
+          path: apps/extension/coverage/*-summary.json
+          if-no-files-found: warn
 
-      - name: Build
-        run: pnpm build
+      - name: Build website
+        run: pnpm build:website
 
-      - name: Package extension
+      - name: Build and package extension
         run: pnpm package:extension
+
+      - name: Check extension sources and bundle sizes
+        run: pnpm check:extension
 
       - name: Release readiness checks
         run: pnpm check:release-readiness

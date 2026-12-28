@@ -175,6 +175,7 @@ pnpm lint
 執行擴充功能 manifest 與安全性檢查：
 
 ```sh
+pnpm build:extension
 pnpm check:extension
 ```
 

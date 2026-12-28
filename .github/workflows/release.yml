@@ -40,10 +40,12 @@ jobs:
           pnpm check
           pnpm lint
           pnpm test
-          pnpm check:extension
 
       - name: Package extension
         run: pnpm package:extension
+
+      - name: Check extension sources and bundle sizes
+        run: pnpm check:extension
 
       - name: Release readiness checks
         run: pnpm check:release-readiness

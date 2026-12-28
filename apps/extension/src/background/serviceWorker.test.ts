@@ -1,3 +1,4 @@
+import { chromeStorage, runtimeMessages } from "../../test/chrome";
 import { createDeferred } from "../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -48,17 +49,11 @@ interface UnsupportedResult {
   error?: string;
 }
 
-type MessageListener = (
-  message: RuntimeMessage,
-  sender: unknown,
-  sendResponse: (response: unknown) => void
-) => boolean | undefined;
-
 const storageStore = new Map<string, unknown>();
 const fetchCalls: FetchCall[] = [];
 let fetchResponder: (url: string, init: RequestInit) => Response | Promise<Response> = () =>
   new Response("noop");
-let registeredListener: MessageListener | undefined;
+let onMessage: ReturnType<typeof runtimeMessages>;
 
 async function loadModule(): Promise<ServiceWorkerModule> {
   vi.resetModules();
@@ -70,14 +65,10 @@ beforeEach(() => {
   fetchCalls.length = 0;
   fetchResponder = () => new Response("noop");
 
-  registeredListener = undefined;
+  onMessage = runtimeMessages();
   vi.stubGlobal("chrome", {
     runtime: {
-      onMessage: {
-        addListener: vi.fn((listener: MessageListener) => {
-          registeredListener = listener;
-        })
-      },
+      onMessage,
       onInstalled: {
         addListener: vi.fn()
       },
@@ -88,28 +79,7 @@ beforeEach(() => {
         SHARED_MODULE_UPDATE: "shared_module_update"
       }
     },
-    storage: {
-      local: {
-        get: vi.fn((key: string | null) => {
-          if (key === null) {
-            return Promise.resolve(Object.fromEntries(storageStore));
-          }
-          return Promise.resolve({ [key]: storageStore.get(key) });
-        }),
-        set: vi.fn((values: Record<string, unknown>) => {
-          for (const [key, value] of Object.entries(values)) {
-            storageStore.set(key, value);
-          }
-          return Promise.resolve();
-        }),
-        remove: vi.fn((keys: string[]) => {
-          for (const key of keys) {
-            storageStore.delete(key);
-          }
-          return Promise.resolve();
-        })
-      }
-    }
+    storage: chromeStorage(storageStore)
   });
 
   const fakeFetch = vi.fn((input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -456,10 +426,10 @@ describe("runtime listener wiring", () => {
   it("registers a listener on import and dispatches successful responses", async () => {
     saveSettings({});
     await loadModule();
-    expect(registeredListener).toBeDefined();
+    expect(onMessage.addListener).toHaveBeenCalledOnce();
 
     const sendResponse = vi.fn();
-    const returnValue = registeredListener?.({ type: "GET_SETTINGS" }, {}, sendResponse);
+    const [returnValue] = onMessage.emit({ type: "GET_SETTINGS" }, {}, sendResponse);
 
     expect(returnValue).toBe(true);
     await vi.waitFor(() => {
@@ -476,7 +446,7 @@ describe("runtime listener wiring", () => {
     await loadModule();
 
     const sendResponse = vi.fn();
-    registeredListener?.(
+    onMessage.emit(
       { type: "TRANSLATE_BATCH", segments: [{ id: "s1", text: "Hello world hello world" }] },
       {},
       sendResponse
