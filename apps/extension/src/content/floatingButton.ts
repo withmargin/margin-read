@@ -1,4 +1,4 @@
-import type { ExtensionSettings } from "../shared/types";
+import type { ContentSettings } from "../shared/types";
 
 const FLOATING_HOST_ID = "margin-floating-controls";
 const FLOATING_HOST_ATTR = "data-margin-floating-controls";
@@ -12,7 +12,7 @@ const FALLBACK_HOST_HEIGHT = 46;
 const DEFAULT_POSITION_RATIO = 0.5;
 
 export interface FloatingButtonHandle {
-  syncFromSettings(settings: Partial<ExtensionSettings>): void;
+  syncFromSettings(settings: Partial<ContentSettings>): void;
   setEnabledState(enabled: boolean): void;
   dispose(): void;
 }

@@ -1,3 +1,4 @@
+import { sendWorker } from "../shared/messaging";
 import { PROVIDER_DEFAULTS } from "../shared/defaults";
 import { msg } from "../shared/i18n";
 import type { ExtensionSettings, ProviderModel, TranslationProviderId } from "../shared/types";
@@ -68,29 +69,25 @@ async function fetchModels(
   fetchModelsButton.textContent = msg("fetchModelsBusy");
   setStatus(msg("statusFetchingModels"));
   try {
-    const response: ListModelsResponse = await chrome.runtime.sendMessage({
+    const response = await sendWorker({
       type: "LIST_MODELS",
       settings: readForm()
     });
 
-    if (!response.ok || !response.models) {
+    if (!response.ok) {
       setStatus(response.error ?? msg("statusModelsFailed"));
       return;
     }
 
     renderModelOptions(response.models, readForm().model);
     setStatus(msg("statusLoadedModels", [String(response.models.length)]));
+  } catch {
+    setStatus(msg("statusModelsFailed"));
   } finally {
     fetchModelsButton.disabled = false;
     fetchModelsButton.removeAttribute("aria-busy");
     fetchModelsButton.textContent = buttonLabel;
   }
-}
-
-interface ListModelsResponse {
-  ok: boolean;
-  models?: ProviderModel[];
-  error?: string;
 }
 
 function renderModelOptions(models: ProviderModel[], selectedModel: string): void {

@@ -54,8 +54,7 @@ describe("initializeYouTubeControls", () => {
     `;
 
     initializeYouTubeControls();
-    await Promise.resolve();
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     const host = document.querySelector<HTMLElement>("#margin-youtube-subtitle-control");
     expect(host).toBeInstanceOf(HTMLElement);
@@ -258,7 +257,7 @@ describe("initializeYouTubeControls", () => {
     expect(overlay?.hidden).toBe(true);
 
     resolveTranslation({ ok: true, results: [{ id: "youtube-caption", text: "翻譯字幕" }] });
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     expect(overlay?.textContent).toBe("翻譯字幕");
     expect(overlay?.hidden).toBe(false);
   });

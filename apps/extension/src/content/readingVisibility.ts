@@ -1,3 +1,5 @@
+import { normalizeText } from "../shared/text";
+
 const PAGE_CHROME_SELECTOR =
   "body > header, nav, footer, aside, [role='navigation'], [role='banner'], [role='contentinfo']";
 
@@ -21,30 +23,49 @@ const ACCESSIBILITY_ONLY_CLASSES = [
   "u-sr-only"
 ];
 
-// A selector such as ".loading .content" can hide a paragraph via a class on
-// any ancestor. Rebuild these paths per scan without retaining detached nodes.
-const revealTargets = new WeakMap<Document, WeakSet<Element>>();
-
-export function beginVisibilityScan(document: Document): void {
-  revealTargets.set(document, new WeakSet());
+// CSS selectors can reveal siblings as well as descendants. Keep a single
+// weak index of rejected blocks per scan, independent of the changed element.
+interface VisibilityScan {
+  blocks: WeakRef<HTMLElement>[];
+  // A hidden block has no rendered text yet. A short one may gain inline text.
+  rendered: WeakMap<HTMLElement, string | undefined>;
 }
 
-function rememberHiddenPath(element: HTMLElement): void {
-  const targets = revealTargets.get(element.ownerDocument);
-  if (!targets) return;
-  let current: HTMLElement | null = element;
-  while (current && !targets.has(current)) {
-    targets.add(current);
-    current = current.parentElement;
+const scans = new WeakMap<Document, VisibilityScan>();
+
+export function beginVisibilityScan(document: Document): void {
+  scans.set(document, { blocks: [], rendered: new WeakMap() });
+}
+
+function rememberBlock(element: HTMLElement, renderedText?: string): void {
+  const scan = scans.get(element.ownerDocument);
+  if (!scan || scan.rendered.has(element)) return;
+  scan.rendered.set(element, renderedText);
+  scan.blocks.push(new WeakRef(element));
+}
+
+export function trackShortBlock(element: HTMLElement, text: string): void {
+  // Only keep the short rendered text. A hidden descendant can add enough
+  // text to qualify the block without changing the block's own layout box.
+  if (element.childElementCount > 0 && normalizeText(element.textContent ?? "") !== text) {
+    rememberBlock(element, text);
   }
 }
 
-export function mayRevealReadingContent(mutation: MutationRecord): boolean {
-  const target = mutation.target;
-  return (
-    mutation.attributeName === "open" ||
-    (target instanceof Element && revealTargets.get(target.ownerDocument)?.has(target) === true)
-  );
+export function hasVisibilityCandidates(document: Document): boolean {
+  return Boolean(scans.get(document)?.blocks.length);
+}
+
+export function hasRevealedBlock(document: Document): boolean {
+  const scan = scans.get(document);
+  if (!scan) return false;
+  for (const ref of scan.blocks) {
+    const block = ref.deref();
+    if (!block?.isConnected || !hasVisibleReadingBox(block, false)) continue;
+    const previous = scan.rendered.get(block);
+    if (previous === undefined || normalizeText(block.innerText) !== previous) return true;
+  }
+  return false;
 }
 
 export function isPageChromeElement(element: HTMLElement): boolean {
@@ -62,7 +83,7 @@ export function isNonReadingElement(element: HTMLElement, translationClass: stri
 
 export function isVisibleForReading(element: HTMLElement, { allowContents = false } = {}): boolean {
   const visible = hasVisibleReadingBox(element, allowContents);
-  if (!visible && !allowContents) rememberHiddenPath(element);
+  if (!visible && !allowContents) rememberBlock(element);
   return visible;
 }
 
@@ -108,8 +129,15 @@ function hasVisuallyHiddenStyleAncestor(element: HTMLElement): boolean {
   let current: HTMLElement | null = element;
   while (current) {
     const style = window.getComputedStyle(current);
-    if (style.opacity === "0" || style.display === "none" || hasVisuallyHiddenStyle(style))
+    // A display: contents wrapper has no box on which to apply containment.
+    if (
+      style.opacity === "0" ||
+      style.display === "none" ||
+      (style.contentVisibility === "hidden" && style.display !== "contents") ||
+      hasVisuallyHiddenStyle(style)
+    ) {
       return true;
+    }
     // Only the first direct summary is rendered when details is closed.
     const parent: HTMLElement | null = current.parentElement;
     if (

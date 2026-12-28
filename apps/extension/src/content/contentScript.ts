@@ -1,17 +1,12 @@
+import { sendWorker } from "../shared/messaging";
 import "./content.css";
 import { SETTINGS_KEY } from "../shared/defaults";
-import type { ExtensionSettings, RuntimeMessage } from "../shared/types";
-import { getSettings, saveSettings } from "../shared/storage";
+import type { ContentSettings, PageMessage, Reply } from "../shared/types";
 import { installFloatingButton, type FloatingButtonHandle } from "./floatingButton";
 import { createOrchestrator } from "./orchestrator";
 import { initializeYouTubeControls } from "./siteAdapters/youtube";
 
 const FLOATING_POSITION_KEY = "margin.floatingButton.positionRatio";
-
-interface SettingsResponse {
-  ok: boolean;
-  settings?: Partial<ExtensionSettings>;
-}
 
 let floatingButton: FloatingButtonHandle | undefined;
 
@@ -21,28 +16,34 @@ const orchestrator = createOrchestrator({
   }
 });
 
-chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
-  if (message.type === "TOGGLE_TRANSLATION") {
-    const next = typeof message.enabled === "boolean" ? message.enabled : !orchestrator.isEnabled();
-    void orchestrator.setEnabled(next).finally(() => {
+chrome.runtime.onMessage.addListener(
+  (message: PageMessage, _sender, sendResponse: (reply: Reply<PageMessage["type"]>) => void) => {
+    if (message.type === "TOGGLE_TRANSLATION") {
+      const next =
+        typeof message.enabled === "boolean" ? message.enabled : !orchestrator.isEnabled();
+      void orchestrator.setEnabled(next).then(
+        () => {
+          sendResponse({
+            ok: true,
+            enabled: orchestrator.isEnabled(),
+            debug: orchestrator.getDebugState()
+          });
+        },
+        () => sendResponse({ ok: false, error: "Could not toggle translation." })
+      );
+      return true;
+    }
+
+    if (message.type === "GET_PAGE_STATE") {
       sendResponse({
         ok: true,
         enabled: orchestrator.isEnabled(),
         debug: orchestrator.getDebugState()
       });
-    });
-    return true;
+      return;
+    }
   }
-
-  if (message.type === "GET_PAGE_STATE") {
-    sendResponse({
-      ok: true,
-      enabled: orchestrator.isEnabled(),
-      debug: orchestrator.getDebugState()
-    });
-    return;
-  }
-});
+);
 
 void initializeFloatingButton();
 initializeYouTubeControls();
@@ -52,9 +53,12 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     return;
   }
 
-  const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ExtensionSettings> | undefined;
+  const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ContentSettings> | undefined;
   if (nextSettings) {
-    floatingButton?.syncFromSettings(nextSettings);
+    floatingButton?.syncFromSettings({
+      showFloatingButton: nextSettings.showFloatingButton,
+      targetLanguage: nextSettings.targetLanguage
+    });
   }
 });
 
@@ -78,7 +82,8 @@ async function initializeFloatingButton(): Promise<void> {
   });
 
   try {
-    const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
+    const response = await sendWorker({ type: "GET_SETTINGS" });
+    if (!response.ok) throw new Error(response.error);
     if (response.settings) {
       floatingButton.syncFromSettings(response.settings);
     }
@@ -91,8 +96,7 @@ async function initializeFloatingButton(): Promise<void> {
 // Close (×) turns the feature off globally and persists it, so the options page reflects it.
 async function disableFloatingButton(): Promise<void> {
   try {
-    const settings = await getSettings();
-    await saveSettings({ ...settings, showFloatingButton: false });
+    await sendWorker({ type: "DISABLE_FLOATING_BUTTON" });
   } catch {
     // Storage unavailable (e.g. during teardown); the host is already removed.
   }

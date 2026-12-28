@@ -124,6 +124,7 @@ describe("insertErrorState", () => {
     const cell = document.createElement("td");
     cell.setAttribute(RENDER_STRATEGY_ATTR, "table-cell");
     cell.textContent = "Original cell text";
+    document.body.append(cell);
     onRetry.mockImplementation((source) => {
       expect(source.textContent).toBe("Original cell text");
       expect(source.querySelector("button")).toBeNull();

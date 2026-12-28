@@ -16,7 +16,17 @@ export async function getStoredSettings(): Promise<Partial<ExtensionSettings> | 
 }
 
 export async function saveSettings(settings: ExtensionSettings): Promise<void> {
-  await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+  await updateSettings(() => settings);
+}
+
+// The Options page and worker share the extension origin. Hold the same lock
+// across both reading and writing when updating just one preference.
+export async function updateSettings(
+  build: () => ExtensionSettings | Promise<ExtensionSettings>
+): Promise<void> {
+  const write = async () => chrome.storage.local.set({ [SETTINGS_KEY]: await build() });
+  if (navigator.locks) await navigator.locks.request(SETTINGS_KEY, write);
+  else await write();
 }
 
 export async function getCachedTranslation(key: string): Promise<string | undefined> {

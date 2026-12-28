@@ -1,13 +1,16 @@
+import { toContentSettings } from "./contentSettings";
 import {
   clearPersistentCache,
   getCachedTranslation,
   getSettings,
+  updateSettings,
   setCachedTranslation
 } from "../shared/storage";
 import type {
   ExtensionSettings,
   RuntimeMessage,
-  ProviderModel,
+  WorkerMessage,
+  Reply,
   TextSegment,
   TranslateBatchResponse,
   TranslationResult
@@ -44,9 +47,16 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
   return true;
 });
 
-export async function handleMessage(message: RuntimeMessage): Promise<unknown> {
+export async function handleMessage(
+  message: RuntimeMessage
+): Promise<Reply<WorkerMessage["type"]>> {
   if (message.type === "GET_SETTINGS") {
-    return { ok: true, settings: await getSettings() };
+    return { ok: true, settings: toContentSettings(await getSettings()) };
+  }
+
+  if (message.type === "DISABLE_FLOATING_BUTTON") {
+    await updateSettings(async () => ({ ...(await getSettings()), showFloatingButton: false }));
+    return { ok: true };
   }
 
   if (message.type === "CLEAR_CACHE") {
@@ -151,9 +161,7 @@ function getRuntimeMessageType(message: unknown): string {
   return "unknown";
 }
 
-async function listProviderModels(
-  settings: ExtensionSettings
-): Promise<{ ok: boolean; models?: ProviderModel[]; error?: string }> {
+async function listProviderModels(settings: ExtensionSettings): Promise<Reply<"LIST_MODELS">> {
   if (!settings.apiKey && !isLocalTranslationProvider(settings.provider)) {
     return { ok: false, error: "Configure an API key before fetching models." };
   }

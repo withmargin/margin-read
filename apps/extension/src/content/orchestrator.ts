@@ -1,19 +1,21 @@
+import { sendWorker } from "../shared/messaging";
 import { isLocalTranslationProvider } from "../shared/localProviders";
 import { normalizeText } from "../shared/text";
 import type {
-  ExtensionSettings,
+  ContentSettings,
   PageDebugState,
   TranslationProviderId,
-  TranslationResult
+  TranslateBatchResponse
 } from "../shared/types";
 import { hasBlockingInteractiveContent, type BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
   beginVisibilityScan,
+  hasRevealedBlock,
+  hasVisibilityCandidates,
   isNonReadingElement,
-  isVisibleForReading,
-  mayRevealReadingContent
+  isVisibleForReading
 } from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
@@ -49,17 +51,6 @@ const PROVIDER_DISPLAY_NAMES: Record<TranslationProviderId, string> = {
   "anthropic-compatible": "Anthropic Compatible"
 };
 
-interface TranslationBatchResponse {
-  ok: boolean;
-  results?: TranslationResult[];
-  error?: string;
-}
-
-interface SettingsResponse {
-  ok: boolean;
-  settings?: Partial<ExtensionSettings>;
-}
-
 export interface ContentOrchestrator {
   setEnabled(nextEnabled: boolean): Promise<void>;
   isEnabled(): boolean;
@@ -71,14 +62,34 @@ export interface ContentOrchestratorOptions {
 }
 
 export function createOrchestrator(options: ContentOrchestratorOptions): ContentOrchestrator {
-  const { onEnabledChange } = options;
+  let current = createTranslationRun();
+  return {
+    async setEnabled(enabled) {
+      if (enabled === current.isEnabled()) {
+        options.onEnabledChange(enabled);
+        return;
+      }
+      if (enabled) {
+        const run = createTranslationRun();
+        current = run;
+        await run.start();
+        if (current !== run) return;
+      } else current.stop();
+      options.onEnabledChange(current.isEnabled());
+    },
+    isEnabled: () => current.isEnabled(),
+    getDebugState: () => current.getDebugState()
+  };
+}
 
+// One run owns all DOM and async state from startup through teardown. A stopped
+// run is never re-enabled, even when the same page is immediately restarted.
+function createTranslationRun() {
   let enabled = false;
   let observer: MutationObserver | undefined;
   let viewportObserver: IntersectionObserver | undefined;
-  let pending = false;
+  let rescanTimer: number | undefined;
   let nextId = 1;
-  let runId = 0;
   let displayStyle: TranslationDisplayStyle = "balanced";
   let showTranslationLabel = false;
   let targetLanguage = "English";
@@ -92,6 +103,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   let debugState: PageDebugState = createDebugState();
 
   const blockMap = new Map<string, HTMLElement>();
+  // Remember ownership after releasing detached DOM nodes. A clone can retain its ID.
+  const ownedBlockIds = new Set<string>();
   let candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
   let queueIds = new WeakMap<HTMLElement, string>();
   const queue = new TranslationQueue<HTMLElement>({
@@ -106,31 +119,17 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     targetLanguage,
     blockMap,
     onRetry: (block) => {
-      void translateBlocks([block]);
+      const candidate = candidateByElement.get(block);
+      if (enabled && candidate && block.isConnected) queue.enqueue([createQueueItem(candidate)]);
     }
   });
 
-  async function setEnabled(nextEnabled: boolean): Promise<void> {
-    if (nextEnabled === enabled) {
-      onEnabledChange(enabled);
-      return;
-    }
-
-    enabled = nextEnabled;
-    if (enabled) {
-      await startTranslation();
-    } else {
-      stopTranslation();
-    }
-    onEnabledChange(enabled);
-  }
-
   async function startTranslation(): Promise<void> {
-    runId += 1;
-    observer?.disconnect();
-    observer = undefined;
+    enabled = true;
     try {
-      const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
+      const response = await sendWorker({ type: "GET_SETTINGS" });
+      if (!enabled) return;
+      if (!response.ok) throw new Error(response.error);
       displayStyle = response.settings?.displayStyle ?? "balanced";
       showTranslationLabel = response.settings?.showTranslationLabel ?? false;
       targetLanguage = response.settings?.targetLanguage ?? targetLanguage;
@@ -140,7 +139,9 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       renderer.setTargetLanguage(targetLanguage);
       debugMode = response.settings?.debugMode ?? false;
       const selectedProvider = response.settings?.provider ?? "openai";
-      providerConfig = createProviderDebugConfig(response.settings, selectedProvider);
+      providerConfig = debugMode
+        ? createProviderDebugConfig(response.settings, selectedProvider)
+        : undefined;
       const xConfig = response.settings?.siteAdapters?.x;
       xOptimizedTranslation = xConfig?.enabled ?? true;
       xTranslateArticles = xConfig?.translateArticles ?? true;
@@ -155,19 +156,35 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       startViewportObserver();
       scanAndQueue();
     } catch (error: unknown) {
+      if (!enabled) return;
+      stopTranslation();
       recordError(error instanceof Error ? error.message : "Could not load extension settings.");
+      return;
     }
+    // Coalesce style changes without forcing layout on each mutation. A DOM
+    // insertion or details toggle during the same window still needs a scan.
+    let needsScan = false;
     observer = new MutationObserver((mutations) => {
-      if (!enabled || pending) {
-        return;
+      if (!enabled) return;
+      if (mutations.some((m) => m.removedNodes.length > 0)) releaseDetachedBlocks();
+      if (needsScan) return;
+      let checkVisibility = false;
+      for (const mutation of mutations) {
+        if (mutation.type === "attributes" && mutation.attributeName !== "open") {
+          checkVisibility = true;
+        } else if (mutation.attributeName === "open" || !isMarginMutation(mutation)) {
+          needsScan = true;
+          break;
+        }
       }
-      if (mutations.every(isMarginMutation)) {
-        return;
-      }
-      pending = true;
-      window.setTimeout(() => {
-        pending = false;
-        scanAndQueue();
+      if (rescanTimer !== undefined) return;
+      if (!needsScan && (!checkVisibility || !hasVisibilityCandidates(document))) return;
+      rescanTimer = window.setTimeout(() => {
+        rescanTimer = undefined;
+        if (!enabled) return;
+        const rescan = needsScan || hasRevealedBlock(document);
+        needsScan = false;
+        if (rescan) scanAndQueue();
       }, 600);
     });
     observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
@@ -178,30 +195,43 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     });
   }
 
+  function clearMarkers(node: HTMLElement): void {
+    node.removeAttribute(TRANSLATED_ATTR);
+    node.removeAttribute(BLOCK_ID_ATTR);
+    node.removeAttribute(RENDER_STRATEGY_ATTR);
+  }
+
   function stopTranslation(): void {
-    runId += 1;
+    enabled = false;
+    if (rescanTimer !== undefined) window.clearTimeout(rescanTimer);
     queue.clear();
     observer?.disconnect();
     observer = undefined;
     viewportObserver?.disconnect();
     viewportObserver = undefined;
     document.querySelectorAll(`.${TRANSLATION_CLASS}`).forEach((node) => node.remove());
-    function clearMarkers(node: HTMLElement): void {
-      node.removeAttribute(TRANSLATED_ATTR);
-      node.removeAttribute(BLOCK_ID_ATTR);
-      node.removeAttribute(RENDER_STRATEGY_ATTR);
-    }
     // A framework can clone a marked element and detach its original during a run.
     document.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTR}]`).forEach((node) => {
-      if (blockMap.has(node.getAttribute(BLOCK_ID_ATTR)!)) clearMarkers(node);
+      if (ownedBlockIds.has(node.getAttribute(BLOCK_ID_ATTR)!)) clearMarkers(node);
     });
     blockMap.forEach(clearMarkers);
     blockMap.clear();
+    ownedBlockIds.clear();
     candidateByElement = new WeakMap();
     queueIds = new WeakMap();
     debugState = createDebugState();
     debugState.debugMode = debugMode;
     debugState.enabled = false;
+  }
+
+  function releaseDetachedBlocks() {
+    for (const [id, block] of blockMap) {
+      if (!block.isConnected) {
+        viewportObserver?.unobserve(block);
+        clearMarkers(block);
+        blockMap.delete(id);
+      }
+    }
   }
 
   function scanAndQueue(): void {
@@ -243,6 +273,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   async function translateBlocks(queued: HTMLElement[]): Promise<void> {
+    if (!enabled) return;
     // The page may turn a queued paragraph into an editor before this slot opens.
     const blocks = queued.filter(
       (element) =>
@@ -252,7 +283,6 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
         !hasBlockingInteractiveContent(element)
     );
     if (!blocks.length) return;
-    const activeRunId = runId;
     const segments = blocks.map((element) => {
       const id = getQueueId(element);
       element.setAttribute(BLOCK_ID_ATTR, id);
@@ -260,6 +290,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       if (candidate) element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       element.setAttribute(TRANSLATED_ATTR, "pending");
       blockMap.set(id, element);
+      ownedBlockIds.add(id);
       return {
         id,
         text: normalizeText(element.innerText),
@@ -271,11 +302,11 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     renderer.insertPendingState(blocks);
     updateDebugCounts();
 
-    let response: TranslationBatchResponse;
+    let response: TranslateBatchResponse;
     const requestStartedAt = Date.now();
     recordProviderRequestStarted(requestStartedAt);
     try {
-      response = await chrome.runtime.sendMessage({
+      response = await sendWorker({
         type: "TRANSLATE_BATCH",
         segments
       });
@@ -286,12 +317,12 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       };
     }
 
-    if (!enabled || activeRunId !== runId) {
+    if (!enabled) {
       return;
     }
     recordProviderRequestFinished(requestStartedAt);
 
-    if (!response.ok || !response.results) {
+    if (!response.ok) {
       const message = response.error ?? "Translation failed.";
       recordError(message);
       renderer.insertErrorState(blocks, message);
@@ -318,6 +349,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     viewportObserver?.disconnect();
     viewportObserver = new IntersectionObserver(
       (entries) => {
+        if (!enabled) return;
         const candidates = entries
           .filter((entry) => entry.isIntersecting)
           .map((entry) => entry.target)
@@ -388,21 +420,21 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   function createProviderDebugConfig(
-    settings: Partial<ExtensionSettings> | undefined,
+    settings: Partial<ContentSettings> | undefined,
     provider: TranslationProviderId
   ): PageDebugState["providerConfig"] {
     return {
       provider,
       providerName: PROVIDER_DISPLAY_NAMES[provider],
       model: settings?.model?.trim() || "unknown",
-      endpoint: sanitizeEndpoint(settings?.providerEndpoint),
+      endpoint: settings?.providerEndpoint ?? "unknown",
       structuredOutput: getStructuredOutputMode(settings, provider),
       extensionVersion: getExtensionVersion()
     };
   }
 
   function getStructuredOutputMode(
-    settings: Partial<ExtensionSettings> | undefined,
+    settings: Partial<ContentSettings> | undefined,
     provider: TranslationProviderId
   ): string {
     if (provider === "google") return "responseJsonSchema";
@@ -422,7 +454,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
 
   function updateDebugCounts(): void {
     debugState.queueSize = queue.size;
-    debugState.runningRequests = queue.running;
+    debugState.runningRequests = enabled ? queue.running : 0;
     if (!debugMode) return;
     debugState.pendingBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="pending"]`).length;
     debugState.translatedBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="done"]`).length;
@@ -453,30 +485,11 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   }
 
   return {
-    setEnabled,
+    start: startTranslation,
+    stop: stopTranslation,
     isEnabled: () => enabled,
     getDebugState: getDebugStateSnapshot
   };
-}
-
-function sanitizeEndpoint(endpoint: string | undefined): string {
-  const value = endpoint?.trim();
-  if (!value) return "unknown";
-
-  try {
-    const url = new URL(value);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return stripTrailingSlash(url.toString());
-  } catch {
-    return stripTrailingSlash(value.split(/[?#]/)[0] || "unknown");
-  }
-}
-
-function stripTrailingSlash(value: string): string {
-  return value.length > 1 ? value.replace(/\/$/, "") : value;
 }
 
 function getExtensionVersion(): string | undefined {
@@ -512,7 +525,6 @@ function getViewportDistance(element: HTMLElement): number {
 }
 
 function isMarginMutation(mutation: MutationRecord): boolean {
-  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }

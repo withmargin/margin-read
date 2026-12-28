@@ -107,7 +107,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("handleMessage GET_SETTINGS", () => {
-  it("returns merged settings", async () => {
+  it("returns only content preferences", async () => {
     saveSettings({ targetLanguage: "繁體中文", apiKey: "stored-key" });
     const { handleMessage } = await loadModule();
 
@@ -115,7 +115,44 @@ describe("handleMessage GET_SETTINGS", () => {
 
     expect(result.ok).toBe(true);
     expect(result.settings?.targetLanguage).toBe("繁體中文");
-    expect(result.settings?.apiKey).toBe("stored-key");
+    expect(result.settings).not.toHaveProperty("apiKey");
+    expect(result.settings).not.toHaveProperty("providerEndpoint");
+  });
+
+  it("allowlists nested preferences and sanitized debug fields", async () => {
+    const x = { ...DEFAULT_SETTINGS.siteAdapters.x, privateField: "nested-sentinel" };
+    saveSettings({
+      debugMode: true,
+      apiKey: "key-sentinel",
+      siteAdapters: { x },
+      providerEndpoint:
+        "https://user:password-sentinel@localhost:4000/v1?token=query-sentinel#hash-sentinel"
+    });
+    const { handleMessage } = await loadModule();
+    const result = await handleMessage({ type: "GET_SETTINGS" });
+    expect(result).toMatchObject({
+      settings: {
+        providerEndpoint: "https://localhost:4000/v1",
+        siteAdapters: DEFAULT_SETTINGS.siteAdapters
+      }
+    });
+    expect(JSON.stringify(result)).not.toContain("sentinel");
+    saveSettings({ debugMode: true, providerEndpoint: "invalid-sentinel" });
+    expect(await handleMessage({ type: "GET_SETTINGS" })).toMatchObject({
+      settings: { providerEndpoint: "unknown" }
+    });
+  });
+
+  it("updates only the floating preference using the latest settings", async () => {
+    saveSettings({ model: "initial" });
+    const { handleMessage } = await loadModule();
+    saveSettings({ model: "updated", apiKey: "preserved" });
+    expect(await handleMessage({ type: "DISABLE_FLOATING_BUTTON" })).toEqual({ ok: true });
+    expect(storageStore.get(SETTINGS_KEY)).toMatchObject({
+      model: "updated",
+      apiKey: "preserved",
+      showFloatingButton: false
+    });
   });
 });
 
@@ -480,5 +517,27 @@ describe("handleMessage unknown messages", () => {
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/unknown/);
+  });
+});
+
+it("serializes a button close with an in-progress settings save", async () => {
+  let tail = Promise.resolve();
+  const request = vi.fn((_name: string, run: () => Promise<void>) => {
+    tail = tail.then(run);
+    return tail;
+  });
+  vi.stubGlobal("navigator", { locks: { request } });
+  const { handleMessage } = await loadModule();
+  const { updateSettings } = await import("../shared/storage");
+  const save = createDeferred<ExtensionSettings>();
+  const saving = updateSettings(() => save.promise);
+  const closing = handleMessage({ type: "DISABLE_FLOATING_BUTTON" });
+  save.resolve({ ...DEFAULT_SETTINGS, model: "changed", targetLanguage: "French" });
+  await Promise.all([saving, closing]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(storageStore.get(SETTINGS_KEY)).toMatchObject({
+    model: "changed",
+    targetLanguage: "French",
+    showFloatingButton: false
   });
 });
