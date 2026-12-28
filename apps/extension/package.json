@@ -15,7 +15,7 @@
     "lint": "oxlint",
     "fixture:capture": "node scripts/capture-fixture.mjs",
     "package": "pnpm build && node scripts/package-extension.mjs",
-    "test": "vitest run --coverage",
+    "test": "node scripts/run-coverage.mjs",
     "test:watch": "vitest"
   },
   "devDependencies": {

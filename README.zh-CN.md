@@ -178,6 +178,7 @@ pnpm lint
 运行扩展 manifest 和安全检查：
 
 ```sh
+pnpm build:extension
 pnpm check:extension
 ```
 

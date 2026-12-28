@@ -1,3 +1,4 @@
+import { makeElementVisible, seedDocument, stubComputedStyle } from "../../test/dom";
 import { createDeferred } from "../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../shared/defaults";
@@ -27,59 +28,6 @@ const DEBOUNCE_QUIESCE_MS = 700;
 let sendMessageMock: ReturnType<typeof vi.fn<SendMessageImpl>>;
 let onEnabledChange: ReturnType<typeof vi.fn<(enabled: boolean) => void>>;
 let activeOrchestrator: ContentOrchestrator | undefined;
-
-function makeElementVisible(element: HTMLElement): void {
-  Object.defineProperty(element, "innerText", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.textContent ?? "";
-    }
-  });
-  Object.defineProperty(element, "offsetParent", {
-    configurable: true,
-    get() {
-      return document.body;
-    }
-  });
-}
-
-function seedDocument(html: string): void {
-  document.body.innerHTML = html;
-  for (const element of Array.from(document.querySelectorAll<HTMLElement>("*"))) {
-    makeElementVisible(element);
-  }
-}
-
-function stubComputedStyle(): CSSStyleDeclaration {
-  return new Proxy(
-    {
-      display: "block",
-      visibility: "visible",
-      opacity: "1",
-      position: "static",
-      width: "0px",
-      height: "0px",
-      maxWidth: "none",
-      marginLeft: "0px",
-      marginRight: "0px",
-      boxSizing: "content-box",
-      alignSelf: "auto",
-      overflow: "visible",
-      clip: "auto",
-      clipPath: "none",
-      left: "0px",
-      top: "0px"
-    },
-    {
-      get(target, prop) {
-        if (prop in target) {
-          return target[prop as keyof typeof target];
-        }
-        return "";
-      }
-    }
-  ) as unknown as CSSStyleDeclaration;
-}
 
 interface RouterOverrides {
   settings?: Partial<ExtensionSettings> | null;
@@ -130,7 +78,8 @@ beforeEach(() => {
   vi.stubGlobal("window", {
     getComputedStyle: stubComputedStyle,
     innerHeight: VIEWPORT_HEIGHT,
-    setTimeout: globalThis.setTimeout.bind(globalThis)
+    setTimeout: (callback: () => void, ms: number) => globalThis.setTimeout(callback, ms),
+    clearTimeout: (id: number) => globalThis.clearTimeout(id)
   });
 });
 
@@ -139,6 +88,7 @@ afterEach(async () => {
     await activeOrchestrator.setEnabled(false);
   }
   activeOrchestrator = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -341,6 +291,7 @@ describe("createOrchestrator — provider-specific queue", () => {
 
 describe("createOrchestrator — DOM observers", () => {
   it("rescans when DOM mutations add new translatable content", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     seedDocument(`<main><p>${SAMPLE_PARAGRAPH}</p></main>`);
     const orchestrator = createTestOrchestrator();
 
@@ -354,15 +305,12 @@ describe("createOrchestrator — DOM observers", () => {
     makeElementVisible(newP);
     document.querySelector("main")?.append(newP);
 
-    await vi.waitFor(
-      () => {
-        expect(document.querySelectorAll(`p[${TRANSLATED_ATTR}="done"]`).length).toBe(2);
-      },
-      { timeout: 2000 }
-    );
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(document.querySelectorAll(`p[${TRANSLATED_ATTR}="done"]`).length).toBe(2);
   });
 
   it("ignores mutations caused by Margin's own translation node inserts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     seedDocument(`<main><p>${SAMPLE_PARAGRAPH}</p></main>`);
     const orchestrator = createTestOrchestrator();
 
@@ -374,7 +322,7 @@ describe("createOrchestrator — DOM observers", () => {
     const isTranslateBatch = ([msg]: [RuntimeMessage]): boolean => msg.type === "TRANSLATE_BATCH";
     const batchCallsBefore = sendMessageMock.mock.calls.filter(isTranslateBatch).length;
 
-    await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_QUIESCE_MS));
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
 
     const batchCallsAfter = sendMessageMock.mock.calls.filter(isTranslateBatch).length;
     expect(batchCallsAfter).toBe(batchCallsBefore);
@@ -405,6 +353,7 @@ describe("createOrchestrator — X longform articles", () => {
   `;
 
   it("does not double-translate article paragraphs on a rescan after everything is translated", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     seedDocument(X_ARTICLE_HTML);
     const orchestrator = createTestOrchestrator();
 
@@ -422,7 +371,7 @@ describe("createOrchestrator — X longform articles", () => {
     makeElementVisible(decoy);
     document.querySelector('[data-testid="longformRichTextComponent"]')?.append(decoy);
 
-    await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_QUIESCE_MS));
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
 
     expect(document.querySelectorAll(`.${TRANSLATION_CLASS}`).length).toBe(
       translationsAfterFirstPass

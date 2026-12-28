@@ -54,11 +54,11 @@ async function sendToggle(nextEnabled: boolean): Promise<void> {
 }
 
 async function sendToActiveTab(message: unknown): Promise<PageStateResponse | undefined> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab.id) {
-    return undefined;
-  }
   try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id === undefined) {
+      return undefined;
+    }
     return await chrome.tabs.sendMessage(tab.id, message);
   } catch {
     return { ok: false, error: msg("popupCannotTranslate") };

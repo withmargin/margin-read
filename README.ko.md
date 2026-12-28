@@ -175,6 +175,7 @@ pnpm lint
 확장 프로그램 manifest 및 보안 검사를 실행합니다:
 
 ```sh
+pnpm build:extension
 pnpm check:extension
 ```
 

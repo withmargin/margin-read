@@ -25,9 +25,8 @@ pnpm version:set X.Y.Z
 ```sh
 pnpm --filter @margin/extension lint
 pnpm --filter @margin/extension test
-pnpm --filter @margin/extension build
-pnpm --filter @margin/extension check:extension
 pnpm package:extension
+pnpm check:extension
 pnpm check:release-readiness
 ```
 

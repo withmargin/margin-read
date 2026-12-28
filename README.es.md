@@ -181,6 +181,7 @@ pnpm lint
 Ejecuta las comprobaciones del manifest y de seguridad de la extensión:
 
 ```sh
+pnpm build:extension
 pnpm check:extension
 ```
 
