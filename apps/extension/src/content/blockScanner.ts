@@ -8,12 +8,7 @@ import {
 } from "./translationRenderer";
 import type { QueuePriority } from "./translationQueue";
 import { createIncludedBlockCandidates } from "./extraction/shared";
-import {
-  beginVisibilityScan,
-  isNonReadingElement,
-  isVisibleForReading,
-  mayRevealReadingContent
-} from "./readingVisibility";
+import { beginVisibilityScan, isNonReadingElement, isVisibleForReading } from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
 const MIN_TEXT_LENGTH = 24;
@@ -70,7 +65,6 @@ export function getViewportDistance(element: HTMLElement): number {
 }
 
 export function isMarginMutation(mutation: MutationRecord): boolean {
-  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
