@@ -1,3 +1,4 @@
+import { createDeferred } from "../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CACHE_KEY_PREFIX,
@@ -227,6 +228,30 @@ describe("handleMessage TRANSLATE_BATCH", () => {
     }
   );
 
+  it("uses the requested caption language for both the provider and its cache key", async () => {
+    saveSettings({
+      provider: "openai",
+      apiKey: "test",
+      targetLanguage: "French",
+      cacheMode: "persistent"
+    });
+    const { handleMessage } = await loadModule();
+    stubOpenAIResponse([{ id: "s1", text: "こんにちは" }]);
+    const caption = { type: "TRANSLATE_BATCH" as const, segments, targetLanguage: "Japanese" };
+    await handleMessage(caption);
+    const request = fetchCalls[0].init.body;
+    if (typeof request !== "string") throw new Error("Expected a JSON request body");
+    const body = JSON.parse(request) as { messages: { content: string }[] };
+    expect(JSON.parse(body.messages[1].content)).toMatchObject({ targetLanguage: "Japanese" });
+    stubOpenAIResponse([{ id: "s1", text: "Bonjour" }]);
+    expect(await handleMessage({ type: "TRANSLATE_BATCH", segments })).toMatchObject({
+      results: [{ text: "Bonjour" }]
+    });
+    expect(await handleMessage(caption)).toMatchObject({ results: [{ text: "こんにちは" }] });
+    expect(fetchCalls).toHaveLength(2);
+    expect([...storageStore.keys()].filter((k) => k.startsWith(CACHE_KEY_PREFIX))).toHaveLength(2);
+  });
+
   it("dispatches through the registry and caches results in session and persistent stores", async () => {
     saveSettings({
       provider: "openai",
@@ -259,6 +284,59 @@ describe("handleMessage TRANSLATE_BATCH", () => {
       key.startsWith(CACHE_KEY_PREFIX)
     );
     expect(persistentKeys).toHaveLength(1);
+  });
+
+  it.each(["persistent", "session", "disabled"] as const)(
+    "does not refill either cache after clearing and switching to %s",
+    async (cacheMode) => {
+      saveSettings({ apiKey: "test", cacheMode: "persistent" });
+      const { handleMessage } = await loadModule();
+      const delayed = createDeferred<Response>();
+      fetchResponder = () => delayed.promise;
+      const translate = () => handleMessage({ type: "TRANSLATE_BATCH", segments });
+      const pending = translate();
+      await vi.waitFor(() => expect(fetchCalls).toHaveLength(1));
+      saveSettings({ apiKey: "test", cacheMode });
+      expect(await handleMessage({ type: "CLEAR_CACHE" })).toEqual({ ok: true });
+      delayed.resolve(
+        jsonResponse({
+          choices: [
+            { message: { content: JSON.stringify({ translations: [{ id: "s1", text: "old" }] }) } }
+          ]
+        })
+      );
+      await expect(pending).resolves.toMatchObject({ results: [{ text: "old" }] });
+      expect([...storageStore.keys()]).toEqual([SETTINGS_KEY]);
+      stubOpenAIResponse([{ id: "s1", text: "new" }]);
+      await expect(translate()).resolves.toMatchObject({ results: [{ text: "new" }] });
+      await translate();
+      expect(fetchCalls).toHaveLength(cacheMode === "disabled" ? 3 : 2);
+      expect([...storageStore.keys()].some((key) => key.startsWith(CACHE_KEY_PREFIX))).toBe(
+        cacheMode === "persistent"
+      );
+    }
+  );
+
+  it("waits for an already started storage write before clearing", async () => {
+    saveSettings({ apiKey: "test", cacheMode: "persistent" });
+    const { handleMessage } = await loadModule();
+    const writing = createDeferred<void>();
+    const started = createDeferred<void>();
+    const storage = await import("../shared/storage");
+    const write = storage.setCachedTranslation;
+    vi.spyOn(storage, "setCachedTranslation").mockImplementationOnce(async (key, value) => {
+      started.resolve();
+      await writing.promise;
+      await write(key, value);
+    });
+    stubOpenAIResponse([{ id: "s1", text: "old" }]);
+    const pending = handleMessage({ type: "TRANSLATE_BATCH", segments });
+    await started.promise;
+    const clearing = handleMessage({ type: "CLEAR_CACHE" });
+    await Promise.resolve();
+    writing.resolve();
+    await Promise.all([pending, clearing]);
+    expect([...storageStore.keys()]).toEqual([SETTINGS_KEY]);
   });
 
   it("skips persistent writes when cacheMode is session", async () => {

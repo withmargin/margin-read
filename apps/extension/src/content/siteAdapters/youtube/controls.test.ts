@@ -1,3 +1,4 @@
+import { createDeferred } from "../../../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_KEY } from "../../../shared/defaults";
 import { initializeYouTubeControls, resetYouTubeControlsForTests } from "./controls";
@@ -219,6 +220,7 @@ describe("initializeYouTubeControls", () => {
     expect(overlayHost).toBeInstanceOf(HTMLElement);
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [{ id: "youtube-caption", text: "Hello world" }]
     });
     expect(overlay?.textContent).toBe("翻譯字幕");
@@ -305,6 +307,7 @@ describe("initializeYouTubeControls", () => {
       ?.shadowRoot?.querySelector<HTMLElement>(".margin-youtube-caption");
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [
         { id: "cue-0", text: "Track one" },
         { id: "cue-1", text: "Track two" }
@@ -359,6 +362,7 @@ describe("initializeYouTubeControls", () => {
 
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [
         { id: "cue-1", text: "Current" },
         { id: "cue-2", text: "Later" },
@@ -559,6 +563,7 @@ describe("initializeYouTubeControls", () => {
 
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "TRANSLATE_BATCH",
+      targetLanguage: "Japanese",
       segments: [{ id: "youtube-caption", text: "DOM caption" }]
     });
   });
@@ -1438,3 +1443,135 @@ function setPageUrl(url: string): void {
   };
   windowWithHappyDom.happyDOM?.setURL(url);
 }
+
+async function mountHelloCaption(track: boolean) {
+  const host = track ? await mountYouTubeControlWithTrack() : await mountYouTubeControl();
+  if (track) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: () =>
+          Promise.resolve(
+            JSON.stringify({
+              events: [{ tStartMs: 0, dDurationMs: 5000, segs: [{ utf8: "Hello" }] }]
+            })
+          )
+      })
+    );
+  } else {
+    document
+      .querySelector(".html5-video-player")!
+      .insertAdjacentHTML(
+        "beforeend",
+        '<div class="ytp-caption-window-container"><span class="ytp-caption-segment">Hello</span></div>'
+      );
+  }
+  return host;
+}
+
+it.each(["dom", "track"])(
+  "refreshes %s captions and ignores late results after language changes",
+  async (source) => {
+    const track = source === "track";
+    const host = await mountHelloCaption(track);
+    const delayed = createDeferred<unknown>();
+    const reply = (text: string) => ({
+      ok: true,
+      results: [{ id: track ? "cue-0" : "youtube-caption", text }]
+    });
+    sendMessage
+      .mockClear()
+      .mockImplementationOnce(() => delayed.promise)
+      .mockResolvedValue(reply("Bonjour"));
+    const change = addStorageListener.mock.calls[0][0] as (
+      changes: Record<string, unknown>,
+      area: string
+    ) => void;
+    const french = () =>
+      change({ [SETTINGS_KEY]: { newValue: { targetLanguage: "French" } } }, "local");
+    host.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="bilingual"]')!.click();
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(1);
+    french();
+    await flushPromises();
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetLanguage: "French" })
+    );
+    delayed.resolve(reply("こんにちは"));
+    await flushPromises();
+    vi.advanceTimersByTime(200);
+    expect(
+      document
+        .querySelector("#margin-youtube-caption-overlay")!
+        .shadowRoot!.querySelector(".margin-youtube-caption")!.textContent
+    ).toBe("Bonjour");
+    french();
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(2);
+  }
+);
+
+it.each(["dom", "track"])(
+  "waits for initial settings before translating %s captions",
+  async (source) => {
+    const settings = createDeferred<unknown>();
+    const track = source === "track";
+    const reply = (text: string) => ({
+      ok: true,
+      results: [{ id: track ? "cue-0" : "youtube-caption", text }]
+    });
+    sendMessage
+      .mockClear()
+      .mockImplementationOnce(() => settings.promise)
+      .mockResolvedValue(reply("こんにちは"));
+    const host = await mountHelloCaption(track);
+    host.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="bilingual"]')!.click();
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(0);
+
+    settings.resolve({ ok: true, settings: { targetLanguage: "Japanese" } });
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(1);
+    const overlay = document
+      .querySelector("#margin-youtube-caption-overlay")!
+      .shadowRoot!.querySelector(".margin-youtube-caption")!;
+    expect(overlay.textContent).toBe("こんにちは");
+
+    sendMessage.mockResolvedValue(reply("Hello"));
+    const change = addStorageListener.mock.calls[0][0] as (
+      changes: Record<string, unknown>,
+      area: string
+    ) => void;
+    change({ [SETTINGS_KEY]: { newValue: { targetLanguage: "English" } } }, "local");
+    await flushPromises();
+    expect(getTranslationCallCount()).toBe(2);
+    expect(overlay.textContent).toBe("Hello");
+  }
+);
+
+it("retries failed settings on activation and accepts English as the initial language", async () => {
+  sendMessage.mockClear().mockRejectedValueOnce(new Error("offline"));
+  const host = await mountHelloCaption(false);
+  await flushPromises();
+  sendMessage.mockResolvedValueOnce({ ok: true, settings: { targetLanguage: "English" } });
+  host.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="translated"]')!.click();
+  await flushPromises();
+  expect(sendMessage).toHaveBeenNthCalledWith(1, { type: "GET_SETTINGS" });
+  expect(sendMessage).toHaveBeenNthCalledWith(2, { type: "GET_SETTINGS" });
+  expect(getTranslationCallCount()).toBe(1);
+});
+
+it("does not start a cancelled caption mode when settings arrive", async () => {
+  const settings = createDeferred<unknown>();
+  sendMessage.mockClear().mockImplementationOnce(() => settings.promise);
+  const host = await mountHelloCaption(false);
+  const toggle = host.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="translated"]')!;
+  toggle.click();
+  toggle.click();
+  settings.resolve({ ok: true, settings: { targetLanguage: "Japanese" } });
+  await flushPromises();
+  expect(getTranslationCallCount()).toBe(0);
+  expect(document.querySelector("#margin-youtube-caption-overlay")).toBeNull();
+});

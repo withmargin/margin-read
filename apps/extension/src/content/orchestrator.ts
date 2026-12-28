@@ -6,9 +6,15 @@ import type {
   TranslationProviderId,
   TranslationResult
 } from "../shared/types";
-import type { BlockCandidate } from "./blockCandidates";
+import { hasBlockingInteractiveContent, type BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
+import {
+  beginVisibilityScan,
+  isNonReadingElement,
+  isVisibleForReading,
+  mayRevealReadingContent
+} from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
 import { getTranslationLabel } from "../shared/translationLabel";
@@ -86,7 +92,8 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
   let debugState: PageDebugState = createDebugState();
 
   const blockMap = new Map<string, HTMLElement>();
-  const candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
+  let candidateByElement = new WeakMap<HTMLElement, BlockCandidate>();
+  let queueIds = new WeakMap<HTMLElement, string>();
   const queue = new TranslationQueue<HTMLElement>({
     batchSize: BATCH_SIZE,
     concurrency: CONCURRENCY,
@@ -163,7 +170,12 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
         scanAndQueue();
       }, 600);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["class", "style", "open"]
+    });
   }
 
   function stopTranslation(): void {
@@ -174,12 +186,19 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     viewportObserver?.disconnect();
     viewportObserver = undefined;
     document.querySelectorAll(`.${TRANSLATION_CLASS}`).forEach((node) => node.remove());
-    document.querySelectorAll(`[${TRANSLATED_ATTR}]`).forEach((node) => {
+    function clearMarkers(node: HTMLElement): void {
       node.removeAttribute(TRANSLATED_ATTR);
       node.removeAttribute(BLOCK_ID_ATTR);
       node.removeAttribute(RENDER_STRATEGY_ATTR);
+    }
+    // A framework can clone a marked element and detach its original during a run.
+    document.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTR}]`).forEach((node) => {
+      if (blockMap.has(node.getAttribute(BLOCK_ID_ATTR)!)) clearMarkers(node);
     });
+    blockMap.forEach(clearMarkers);
     blockMap.clear();
+    candidateByElement = new WeakMap();
+    queueIds = new WeakMap();
     debugState = createDebugState();
     debugState.debugMode = debugMode;
     debugState.enabled = false;
@@ -190,6 +209,7 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
       return;
     }
 
+    beginVisibilityScan(document);
     const textBlockOptions = {
       minTextLength: MIN_TEXT_LENGTH,
       translatedAttr: TRANSLATED_ATTR,
@@ -222,11 +242,22 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     updateDebugCounts();
   }
 
-  async function translateBlocks(blocks: HTMLElement[]): Promise<void> {
+  async function translateBlocks(queued: HTMLElement[]): Promise<void> {
+    // The page may turn a queued paragraph into an editor before this slot opens.
+    const blocks = queued.filter(
+      (element) =>
+        element.isConnected &&
+        !isNonReadingElement(element, TRANSLATION_CLASS) &&
+        isVisibleForReading(element) &&
+        !hasBlockingInteractiveContent(element)
+    );
+    if (!blocks.length) return;
     const activeRunId = runId;
     const segments = blocks.map((element) => {
-      const id = element.getAttribute(BLOCK_ID_ATTR) ?? `block-${nextId++}`;
+      const id = getQueueId(element);
       element.setAttribute(BLOCK_ID_ATTR, id);
+      const candidate = candidateByElement.get(element);
+      if (candidate) element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       element.setAttribute(TRANSLATED_ATTR, "pending");
       blockMap.set(id, element);
       return {
@@ -248,19 +279,17 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
         type: "TRANSLATE_BATCH",
         segments
       });
-      recordProviderRequestFinished(requestStartedAt);
     } catch (error) {
-      recordProviderRequestFinished(requestStartedAt);
-      const message = error instanceof Error ? error.message : "Provider request failed.";
-      recordError(message);
-      renderer.insertErrorState(blocks, message);
-      updateDebugCounts();
-      return;
+      response = {
+        ok: false,
+        error: error instanceof Error ? error.message : "Provider request failed."
+      };
     }
 
     if (!enabled || activeRunId !== runId) {
       return;
     }
+    recordProviderRequestFinished(requestStartedAt);
 
     if (!response.ok || !response.results) {
       const message = response.error ?? "Translation failed.";
@@ -312,12 +341,19 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
     );
   }
 
+  // Keep identity off the page until a block actually starts translating.
+  function getQueueId(element: HTMLElement): string {
+    const existing = queueIds.get(element);
+    if (existing) return existing;
+    const id = `block-${nextId++}`;
+    queueIds.set(element, id);
+    return id;
+  }
+
   function createQueueItem(candidate: BlockCandidate): TranslationQueueItem<HTMLElement> {
     const { element } = candidate;
-    const id = element.getAttribute(BLOCK_ID_ATTR) ?? `block-${nextId++}`;
-    element.setAttribute(BLOCK_ID_ATTR, id);
     return {
-      id,
+      id: getQueueId(element),
       priority: getQueuePriority(element),
       contentPriority: candidate.priority,
       distance: getViewportDistance(element),
@@ -412,7 +448,6 @@ export function createOrchestrator(options: ContentOrchestratorOptions): Content
 
   function rememberCandidates(candidates: BlockCandidate[]): void {
     for (const candidate of candidates) {
-      candidate.element.setAttribute(RENDER_STRATEGY_ATTR, candidate.renderStrategy);
       candidateByElement.set(candidate.element, candidate);
     }
   }
@@ -477,6 +512,7 @@ function getViewportDistance(element: HTMLElement): number {
 }
 
 function isMarginMutation(mutation: MutationRecord): boolean {
+  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
@@ -507,12 +543,48 @@ function getSiblingText(
   element: HTMLElement,
   key: "previousElementSibling" | "nextElementSibling"
 ): string | undefined {
-  const sibling = element[key];
-  if (!(sibling instanceof HTMLElement)) {
-    return undefined;
+  let sibling = element[key];
+  // A previous batch or the current block's retry UI can sit between originals.
+  while (sibling?.classList.contains(TRANSLATION_CLASS)) sibling = sibling[key];
+  if (!canReadContext(sibling)) return undefined;
+
+  let text = "";
+  function separate(): void {
+    if (text && !text.endsWith(" ")) text += " ";
   }
-  const text = normalizeText(sibling.innerText);
-  return text.length > 0 ? text.slice(0, 280) : undefined;
+  function appendChildren(parent: HTMLElement): void {
+    const summary = parent.matches("details:not([open])")
+      ? parent.querySelector(":scope > summary")
+      : undefined;
+    for (const node of parent.childNodes) {
+      if (summary !== undefined && node !== summary) continue;
+      if (text.length >= 280) break;
+      if (node.nodeType === Node.TEXT_NODE) {
+        // Collapse whitespace without trimming the boundary between inline nodes.
+        text = (text + node.nodeValue).replace(/\s+/g, " ").trimStart();
+      } else if (canReadContext(node)) {
+        const display = window.getComputedStyle(node).display;
+        const boundary =
+          node.tagName === "BR" || (!display.startsWith("inline") && display !== "contents");
+        if (boundary) separate();
+        appendChildren(node);
+        if (boundary) separate();
+      }
+    }
+  }
+  appendChildren(sibling);
+  return text.slice(0, 280).trimEnd() || undefined;
+}
+
+function canReadContext(node: Node | null): node is HTMLElement {
+  return (
+    node instanceof HTMLElement &&
+    !node.closest(
+      "[data-margin-root], [data-margin-floating-controls], [data-margin-youtube-control], [data-margin-youtube-caption-overlay]"
+    ) &&
+    !isNonReadingElement(node, TRANSLATION_CLASS) &&
+    isVisibleForReading(node, { allowContents: true })
+  );
 }
 
 function getSampleText(candidates: BlockCandidate[]): string | undefined {

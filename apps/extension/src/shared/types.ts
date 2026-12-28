@@ -60,6 +60,8 @@ export interface ProviderModel {
 
 export interface TranslateBatchRequest {
   type: "TRANSLATE_BATCH";
+  // Captions pin the language used by their local cache, even during settings changes.
+  targetLanguage?: string;
   segments: TextSegment[];
 }
 

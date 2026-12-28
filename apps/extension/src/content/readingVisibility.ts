@@ -1,6 +1,9 @@
 const PAGE_CHROME_SELECTOR =
   "body > header, nav, footer, aside, [role='navigation'], [role='banner'], [role='contentinfo']";
 
+export const EDITABLE_SELECTOR =
+  '[contenteditable]:not([contenteditable="false" i]), [role~="form" i], [role~="textbox" i], [role~="searchbox" i]';
+
 const NON_READING_SELECTOR =
   "form, button, pre, code, script, style, noscript, svg, canvas, textarea, select, [aria-hidden='true'], [hidden]";
 
@@ -18,29 +21,62 @@ const ACCESSIBILITY_ONLY_CLASSES = [
   "u-sr-only"
 ];
 
+// A selector such as ".loading .content" can hide a paragraph via a class on
+// any ancestor. Rebuild these paths per scan without retaining detached nodes.
+const revealTargets = new WeakMap<Document, WeakSet<Element>>();
+
+export function beginVisibilityScan(document: Document): void {
+  revealTargets.set(document, new WeakSet());
+}
+
+function rememberHiddenPath(element: HTMLElement): void {
+  const targets = revealTargets.get(element.ownerDocument);
+  if (!targets) return;
+  let current: HTMLElement | null = element;
+  while (current && !targets.has(current)) {
+    targets.add(current);
+    current = current.parentElement;
+  }
+}
+
+export function mayRevealReadingContent(mutation: MutationRecord): boolean {
+  const target = mutation.target;
+  return (
+    mutation.attributeName === "open" ||
+    (target instanceof Element && revealTargets.get(target.ownerDocument)?.has(target) === true)
+  );
+}
+
 export function isPageChromeElement(element: HTMLElement): boolean {
   return Boolean(element.closest(PAGE_CHROME_SELECTOR));
 }
 
 export function isNonReadingElement(element: HTMLElement, translationClass: string): boolean {
+  if (element.isContentEditable || element.ownerDocument.designMode === "on") return true;
   return Boolean(
     element.closest(
-      `${PAGE_CHROME_SELECTOR}, ${NON_READING_SELECTOR}, .${translationClass}, ${ACCESSIBILITY_ONLY_SELECTOR}`
+      `${PAGE_CHROME_SELECTOR}, ${NON_READING_SELECTOR}, ${EDITABLE_SELECTOR}, .${translationClass}, ${ACCESSIBILITY_ONLY_SELECTOR}`
     ) || hasAccessibilityOnlyAncestor(element)
   );
 }
 
-export function isVisibleForReading(element: HTMLElement): boolean {
+export function isVisibleForReading(element: HTMLElement, { allowContents = false } = {}): boolean {
+  const visible = hasVisibleReadingBox(element, allowContents);
+  if (!visible && !allowContents) rememberHiddenPath(element);
+  return visible;
+}
+
+function hasVisibleReadingBox(element: HTMLElement, allowContents: boolean): boolean {
   if (hasAccessibilityOnlyAncestor(element) || hasVisuallyHiddenStyleAncestor(element)) {
     return false;
   }
 
   const style = window.getComputedStyle(element);
+  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
   return (
-    style.display !== "none" &&
-    style.visibility !== "hidden" &&
-    Number(style.opacity) !== 0 &&
-    element.offsetParent !== null
+    element.offsetParent !== null ||
+    (allowContents && style.display === "contents") ||
+    (style.position === "fixed" && element.getClientRects().length > 0)
   );
 }
 
@@ -71,10 +107,18 @@ function hasAccessibilityOnlyClass(element: HTMLElement): boolean {
 function hasVisuallyHiddenStyleAncestor(element: HTMLElement): boolean {
   let current: HTMLElement | null = element;
   while (current) {
-    if (hasVisuallyHiddenStyle(window.getComputedStyle(current))) {
+    const style = window.getComputedStyle(current);
+    if (style.opacity === "0" || style.display === "none" || hasVisuallyHiddenStyle(style))
+      return true;
+    // Only the first direct summary is rendered when details is closed.
+    const parent: HTMLElement | null = current.parentElement;
+    if (
+      parent?.matches("details:not([open])") &&
+      current !== parent.querySelector(":scope > summary")
+    ) {
       return true;
     }
-    current = current.parentElement;
+    current = parent;
   }
   return false;
 }

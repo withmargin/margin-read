@@ -1,3 +1,4 @@
+import { createDeferred } from "../../test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../shared/defaults";
 import type { LocalTranslationProviderId } from "../shared/localProviders";
@@ -595,5 +596,425 @@ describe("createOrchestrator — debug state plumbing", () => {
       structuredOutput: "tool input_schema",
       extensionVersion: "0.3.2"
     });
+  });
+});
+
+describe("adjacent reading context", () => {
+  function getSegment(before: string, after: string) {
+    seedDocument("<main>" + before + "<p>" + SAMPLE_PARAGRAPH + "</p>" + after + "</main>");
+    const orchestrator = createTestOrchestrator();
+    return orchestrator.setEnabled(true).then(() => {
+      const message = sendMessageMock.mock.calls.find(
+        ([msg]) => msg.type === "TRANSLATE_BATCH"
+      )?.[0];
+      if (message?.type !== "TRANSLATE_BATCH") throw new Error("Expected a translation request");
+      return message.segments.find((segment) => segment.text === SAMPLE_PARAGRAPH)!;
+    });
+  }
+
+  it.each([
+    "nav",
+    "form",
+    "pre",
+    "code",
+    "button",
+    "span hidden",
+    'span aria-hidden="true"',
+    'div class="margin-translation"',
+    "div data-margin-floating-controls"
+  ])("excludes %s on either side", async (tag) => {
+    const neighbor = "<" + tag + ">excluded</" + tag.split(" ")[0] + ">";
+    const segment = await getSegment(neighbor, neighbor);
+    expect(segment.contextBefore).toBeUndefined();
+    expect(segment.contextAfter).toBeUndefined();
+  });
+  it("keeps readable text while excluding nested controls and hidden text", async () => {
+    const segment = await getSegment(
+      "<div>Read <em>this</em><button>skip</button></div>",
+      "<div><span hidden>hidden</span>Next <code>ignore</code> part</div>"
+    );
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBe("Next part");
+  });
+  it("looks past generated translations on each side", async () => {
+    const generated = '<div class="margin-translation">private generated text</div>';
+    const segment = await getSegment("<p>Previous</p>" + generated, generated + "<p>Next</p>");
+    expect(segment.contextBefore).toBe("Previous");
+    expect(segment.contextAfter).toBe("Next");
+  });
+
+  it("stops at an excluded original neighbor", async () => {
+    const segment = await getSegment(
+      '<p>Too far</p><nav>Hidden</nav><div class="margin-translation">UI</div>',
+      ""
+    );
+    expect(segment.contextBefore).toBeUndefined();
+  });
+
+  it("keeps editable text out of primary segments as well as context", async () => {
+    const draft = "This private draft is long enough to be selected as a paragraph.";
+    await getSegment(
+      "<div contenteditable><p>" + draft + "</p></div>",
+      '<p>Another paragraph with a nested <span role="textbox">' + draft + "</span></p>"
+    );
+    const segments = sendMessageMock.mock.calls.flatMap(([message]) =>
+      message.type === "TRANSLATE_BATCH" ? message.segments : []
+    );
+    expect(segments.map((segment) => segment.text)).toEqual([SAMPLE_PARAGRAPH]);
+    expect(JSON.stringify(segments)).not.toContain(draft);
+  });
+
+  it("retains the following context on retry", async () => {
+    const requests: TextSegment[] = [];
+    useRouter({
+      translateBatch: ([segment]) => {
+        requests.push(segment);
+        return { ok: false, error: "Try again" };
+      }
+    });
+    await getSegment("", "<div>Next</div>");
+    await vi.waitFor(() => expect(document.querySelector(".margin-retry")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".margin-retry")!.click();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests.map((s) => s.contextAfter)).toEqual(["Next", "Next"]);
+  });
+
+  it("keeps inline words and punctuation intact and separates blocks", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.matches("em,span,br")) style.display = "inline";
+      return style;
+    });
+    const segment = await getSegment(
+      "<div>inter<em>national</em> travel<br>today</div>",
+      "<div>中<span>文</span>。<div>Next</div>line</div>"
+    );
+    expect(segment.contextBefore).toBe("international travel today");
+    expect(segment.contextAfter).toBe("中文。 Next line");
+  });
+
+  it.each([
+    "contenteditable",
+    'contenteditable="plaintext-only"',
+    'role="form"',
+    'role="textbox"',
+    'role="searchbox"'
+  ])("excludes %s on neighbors and nested controls", async (attr) => {
+    const draft = "<div " + attr + "><span>private draft</span></div>";
+    const segment = await getSegment(draft, "<div>Read " + draft + "this</div>");
+    expect(segment.contextBefore).toBeUndefined();
+    expect(segment.contextAfter).toBe("Read this");
+  });
+
+  it("includes visible display: contents but skips hidden descendants", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.matches(".contents")) {
+        style.display = "contents";
+        Object.defineProperty(element, "offsetParent", { configurable: true, value: null });
+      }
+      return style;
+    });
+    const wrapper = '<div class="contents">Read <span hidden>secret</span>this</div>';
+    const segment = await getSegment(wrapper, "<div>" + wrapper + "</div>");
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBe("Read this");
+  });
+
+  it("keeps a read-only neighbor but rejects content hidden by a wrapper", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.matches(".transparent")) style.opacity = "0";
+      if (element.matches(".contents")) style.display = "contents";
+      return style;
+    });
+    const segment = await getSegment(
+      '<div contenteditable="false">Read this</div>',
+      '<div class="transparent"><div class="contents">Hidden</div></div>'
+    );
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBeUndefined();
+  });
+
+  it("reads only the first direct summary in closed details", async () => {
+    const segment = await getSegment(
+      "<details><summary>More</summary>Hidden draft<summary>Hidden</summary></details>",
+      "<div><details><summary>Intro</summary><p>Hidden draft paragraph that is long enough to translate.</p></details></div>"
+    );
+    expect(segment.contextBefore).toBe("More");
+    expect(segment.contextAfter).toBe("Intro");
+    expect(JSON.stringify(sendMessageMock.mock.calls)).not.toContain("Hidden draft");
+  });
+
+  it("skips closed details without a direct summary", async () => {
+    const segment = await getSegment(
+      "<details>Only hidden text</details>",
+      "<details><div><summary>Nested</summary></div></details>"
+    );
+    expect(segment.contextBefore).toBeUndefined();
+    expect(segment.contextAfter).toBeUndefined();
+  });
+
+  it("still reads the body of open details", async () => {
+    const segment = await getSegment("<details open><summary>More</summary>Visible</details>", "");
+    expect(segment.contextBefore).toBe("More Visible");
+  });
+
+  it("bounds each side independently", async () => {
+    const segment = await getSegment(
+      "<p>" + "A".repeat(300) + "</p>",
+      "<p>" + "B".repeat(300) + "</p>"
+    );
+    expect(segment.contextBefore).toBe("A".repeat(280));
+    expect(segment.contextAfter).toBe("B".repeat(280));
+  });
+});
+
+describe("translation request lifecycle", () => {
+  it.each([true, false])("ignores late failures after disabling (restart %s)", async (restart) => {
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    const deferred = createDeferred<unknown>();
+    useRouter({ translateBatch: () => deferred.promise });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    expect(document.querySelector("p")?.getAttribute(TRANSLATED_ATTR)).toBe("pending");
+    await app.setEnabled(false);
+    if (restart) {
+      useRouter();
+      await app.setEnabled(true);
+    }
+    const before = app.getDebugState();
+    deferred.reject(new Error("late transport failure"));
+    await vi.waitFor(() => expect(app.getDebugState().runningRequests).toBe(0));
+    expect(document.querySelector(".margin-translation")?.textContent).toBe(
+      restart ? TRANSLATION_PREFIX + SAMPLE_PARAGRAPH : undefined
+    );
+    expect(app.getDebugState().lastError).toBeUndefined();
+    expect(app.getDebugState().lastProviderRequestFinishedAt).toBe(
+      before.lastProviderRequestFinishedAt
+    );
+  });
+  it("allows retry after a current request fails", async () => {
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    useRouter({ translateBatch: () => Promise.reject(new Error("network")) });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    await vi.waitFor(() => expect(document.querySelector(".margin-retry")).not.toBeNull());
+    useRouter();
+    document.querySelector<HTMLButtonElement>(".margin-retry")!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("p")?.getAttribute(TRANSLATED_ATTR)).toBe("done")
+    );
+  });
+});
+
+it("leaves no markers on active, queued or deferred paragraphs across restarts", async () => {
+  const article =
+    '<main data-original="yes">' + ("<p>" + SAMPLE_PARAGRAPH + "</p>").repeat(90) + "</main>";
+  seedDocument(article);
+  const delayed = createDeferred<unknown>();
+  useRouter({ translateBatch: () => delayed.promise });
+  const app = createTestOrchestrator();
+  await app.setEnabled(true);
+  expect(app.getDebugState().detectedBlocks).toBe(90);
+  expect(app.getDebugState().queueSize).toBeGreaterThan(0);
+  await app.setEnabled(false);
+  delayed.resolve({ ok: true, results: [] });
+  expect(
+    document.querySelectorAll(
+      "[data-margin-block-id],[data-margin-render-strategy],[data-margin-translated],.margin-translation"
+    )
+  ).toHaveLength(0);
+  expect(document.body.innerHTML).toBe(article);
+  useRouter();
+  await app.setEnabled(true);
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('[data-margin-translated="done"]')).toHaveLength(80)
+  );
+  await app.setEnabled(false);
+  expect(document.body.innerHTML).toBe(article);
+});
+
+describe("late changes to reading eligibility", () => {
+  it("checks queued paragraphs again before sending or marking them", async () => {
+    seedDocument(
+      "<main>" + ("<section><p>" + SAMPLE_PARAGRAPH + "</p></section>").repeat(8) + "</main>"
+    );
+    const first = createDeferred<unknown>();
+    const batches: TextSegment[][] = [];
+    useRouter({
+      settings: { ...DEFAULT_SETTINGS, provider: "openai-compatible" },
+      translateBatch: (segments) => {
+        batches.push(segments);
+        return batches.length === 1 ? first.promise : { ok: false, error: "offline" };
+      }
+    });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    const pending = [...document.querySelectorAll<HTMLElement>("p:not([data-margin-block-id])")];
+    expect(pending).toHaveLength(5);
+    pending[0].setAttribute("contenteditable", "true");
+    pending[1].parentElement!.setAttribute("role", "form");
+    pending[2].innerHTML = '<span role="textbox">private draft</span>';
+    pending[3].setAttribute("hidden", "");
+    for (const el of [pending[0], pending[1], pending[3]]) el.textContent = "private draft";
+    first.resolve({ ok: false, error: "offline" });
+    await vi.waitFor(() => expect(pending[4].getAttribute(TRANSLATED_ATTR)).toBe("error"));
+    expect(batches.map((batch) => batch.length)).toEqual([3, 1]);
+    expect(JSON.stringify(batches)).not.toContain("private draft");
+    for (const el of pending.slice(0, 4)) {
+      expect(el.hasAttribute("data-margin-block-id")).toBe(false);
+      expect(el.hasAttribute(TRANSLATED_ATTR)).toBe(false);
+      expect(el.parentElement!.querySelector(".margin-translation")).toBeNull();
+    }
+  });
+
+  it("rejects documents made editable by designMode", async () => {
+    seedDocument("<main><p>" + SAMPLE_PARAGRAPH + "</p></main>");
+    const original = Object.getOwnPropertyDescriptor(document, "designMode");
+    Object.defineProperty(document, "designMode", { configurable: true, value: "on" });
+    try {
+      await createTestOrchestrator().setEnabled(true);
+      expect(sendMessageMock.mock.calls.some(([msg]) => msg.type === "TRANSLATE_BATCH")).toBe(
+        false
+      );
+    } finally {
+      if (original) Object.defineProperty(document, "designMode", original);
+      else Reflect.deleteProperty(document, "designMode");
+    }
+  });
+
+  it("cleans live copies of owned blocks and leaves unrelated attributes intact", async () => {
+    seedDocument(
+      "<main><p>" +
+        SAMPLE_PARAGRAPH +
+        '</p><span data-margin-block-id="foreign">Other</span></main>'
+    );
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    const source = document.querySelector("p")!;
+    await vi.waitFor(() => expect(source.getAttribute(TRANSLATED_ATTR)).toBe("done"));
+    const copy = source.cloneNode(true) as HTMLElement;
+    makeElementVisible(copy);
+    source.replaceWith(copy);
+    await app.setEnabled(false);
+    expect(copy.outerHTML).toBe("<p>" + SAMPLE_PARAGRAPH + "</p>");
+    expect(document.querySelector('[data-margin-block-id="foreign"]')).not.toBeNull();
+    await app.setEnabled(true);
+    await vi.waitFor(() => expect(copy.getAttribute(TRANSLATED_ATTR)).toBe("done"));
+  });
+
+  it.each(["class", "style"])(
+    "rescans when a %s change reveals transparent content",
+    async (attr) => {
+      seedDocument("<section><p>" + SAMPLE_PARAGRAPH + "</p></section>");
+      const section = document.querySelector("section")!;
+      section.setAttribute(attr, attr === "style" ? "opacity: 0" : "transparent");
+      vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+        const style = stubComputedStyle();
+        if (el === section && el.hasAttribute(attr)) style.opacity = "0";
+        return style;
+      });
+      await createTestOrchestrator().setEnabled(true);
+      expect(document.querySelector("[data-margin-block-id]")).toBeNull();
+      section.removeAttribute(attr);
+      await vi.waitFor(
+        () => expect(document.querySelector("p")!.getAttribute(TRANSLATED_ATTR)).toBe("done"),
+        { timeout: 2000 }
+      );
+    }
+  );
+});
+
+describe("revealing hidden reading blocks", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    window.setTimeout = globalThis.setTimeout.bind(globalThis) as typeof window.setTimeout;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (
+        element.classList.contains("content") &&
+        (document.documentElement.classList.contains("loading") ||
+          element.parentElement?.classList.contains("loading"))
+      ) {
+        style.opacity = "0";
+      }
+      if (element instanceof HTMLElement && element.style.visibility) {
+        style.visibility = element.style.visibility;
+      }
+      return style;
+    });
+  });
+
+  afterEach(() => {
+    document.documentElement.classList.remove("loading", "decorative");
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each(["section", "html"])(
+    "rescans after the %s ancestor loses its loading class",
+    async (selector) => {
+      seedDocument('<section><div class="content"><p>' + SAMPLE_PARAGRAPH + "</p></div></section>");
+      const ancestor = document.querySelector(selector)!;
+      ancestor.classList.add("loading");
+      await createTestOrchestrator().setEnabled(true);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      const scan = vi.spyOn(document, "querySelectorAll");
+      ancestor.classList.remove("loading");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(document.querySelector("p")!.getAttribute(TRANSLATED_ATTR)).toBe("done");
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+      expect(scan).toHaveBeenCalled();
+
+      scan.mockClear();
+      ancestor.classList.add("decorative");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(scan).not.toHaveBeenCalled();
+    }
+  );
+
+  it("requeues a paragraph skipped at dispatch when it becomes visible again", async () => {
+    seedDocument("<main>" + ("<p>" + SAMPLE_PARAGRAPH + "</p>").repeat(4) + "</main>");
+    const first = createDeferred<unknown>();
+    const batches: TextSegment[][] = [];
+    const reply = (segments: TextSegment[]) => ({
+      ok: true,
+      results: segments.map(({ id }) => ({ id, text: "Translated" }))
+    });
+    useRouter({
+      settings: { ...DEFAULT_SETTINGS, provider: "openai-compatible" },
+      translateBatch: (segments) => {
+        batches.push(segments);
+        return batches.length === 1 ? first.promise : reply(segments);
+      }
+    });
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    const queued = document.querySelector<HTMLElement>("p:not([data-margin-block-id])")!;
+    queued.style.visibility = "hidden";
+    first.resolve(reply(batches[0]));
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(app.getDebugState().queueSize).toBe(0);
+    expect(queued.hasAttribute(TRANSLATED_ATTR)).toBe(false);
+    expect(batches).toHaveLength(1);
+    queued.style.visibility = "visible";
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(queued.getAttribute(TRANSLATED_ATTR)).toBe("done");
+    expect(batches.map((batch) => batch.length)).toEqual([3, 1]);
+  });
+
+  it("ignores unrelated class changes without rescanning the page", async () => {
+    seedDocument(
+      '<section class="loading"><div class="content"><p>' +
+        SAMPLE_PARAGRAPH +
+        "</p></div></section><aside></aside>"
+    );
+    const app = createTestOrchestrator();
+    await app.setEnabled(true);
+    const scan = vi.spyOn(document, "querySelectorAll");
+    document.querySelector("aside")!.classList.add("animated");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(scan).not.toHaveBeenCalled();
   });
 });

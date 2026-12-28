@@ -29,6 +29,8 @@ let rescanTimer: number | undefined;
 let controlHost: HTMLElement | undefined;
 let captionHost: HTMLElement | undefined;
 let targetLanguage = "English";
+let languageStatus: "pending" | "ready" | "failed" = "pending";
+let languageRevision = 0;
 let installed = false;
 let captionMode: "idle" | "bilingual" | "translated" = "idle";
 let lastCaptionText = "";
@@ -60,14 +62,48 @@ export function initializeYouTubeControls(): void {
   scheduleYouTubeControlScan();
 }
 
+function setTargetLanguage(language: string): void {
+  const wasReady = languageStatus === "ready";
+  if (wasReady && language === targetLanguage) return;
+  languageStatus = "ready";
+  targetLanguage = language;
+  updateControlState();
+  if (captionMode === "idle") return;
+
+  if (!wasReady) {
+    startCaptionSources();
+    return;
+  }
+  activeCaptionRequest += 1;
+  lastCaptionText = "";
+  renderCaptionOverlay("");
+  // Track discovery is language independent. Reuse loaded cues and the playback timer.
+  if (captionTrackCues.length > 0) {
+    activeTrackRequest += 1;
+    translatedTrackCues.clear();
+    void translateCaptionTrack(captionTrackCues, activeTrackRequest);
+  } else {
+    refreshCaptionTranslation();
+  }
+}
+
 async function loadTargetLanguage(): Promise<void> {
+  languageStatus = "pending";
+  const revision = languageRevision;
   try {
     const response: SettingsResponse = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
-    targetLanguage = response.settings?.targetLanguage || targetLanguage;
-    updateControlState();
+    if (revision !== languageRevision) return;
+    if (response.ok && response.settings?.targetLanguage) {
+      setTargetLanguage(response.settings.targetLanguage);
+      return;
+    }
   } catch {
-    updateControlState();
+    // Retry on the next activation rather than guessing the worker's language.
   }
+  if (revision !== languageRevision) return;
+  languageStatus = "failed";
+  stopCaptionTranslation();
+  updateControlState();
 }
 
 function installObservers(): void {
@@ -92,8 +128,8 @@ function installObservers(): void {
     }
     const nextSettings = changes[SETTINGS_KEY]?.newValue as Partial<ExtensionSettings> | undefined;
     if (nextSettings?.targetLanguage) {
-      targetLanguage = nextSettings.targetLanguage;
-      updateControlState();
+      languageRevision += 1;
+      setTargetLanguage(nextSettings.targetLanguage);
     }
   });
 }
@@ -120,7 +156,9 @@ export function resetYouTubeControlsForTests(): void {
     window.removeEventListener("popstate", scheduleYouTubeControlScan);
     installed = false;
   }
+  languageRevision += 1;
   targetLanguage = "English";
+  languageStatus = "pending";
   captionMode = "idle";
   activeCaptionRequest = 0;
   activeTrackRequest = 0;
@@ -176,11 +214,16 @@ function startCaptionTranslation(nextMode: "bilingual" | "translated"): void {
     return;
   }
 
+  updateControlState();
+  if (languageStatus === "failed") void loadTargetLanguage();
+  if (languageStatus === "ready") startCaptionSources();
+}
+
+function startCaptionSources(): void {
   ensureCaptionOverlay();
   void startCaptionTrackPipeline();
   observeCaptions();
   refreshCaptionTranslation();
-  updateControlState();
 }
 
 function stopCaptionTranslation(): void {
@@ -308,6 +351,7 @@ async function startCaptionTrackPipeline(): Promise<void> {
       renderNoCaptionSourceNotice();
       return;
     }
+    activeCaptionRequest += 1;
     captionTrackCues = cues;
     startCaptionPlayback();
     void translateCaptionTrack(cues, requestId);
@@ -345,6 +389,7 @@ async function translateCaptionTrack(cues: YouTubeCaptionCue[], requestId: numbe
       const response: { ok?: boolean; results?: Array<{ id: string; text: string }> } =
         await chrome.runtime.sendMessage({
           type: "TRANSLATE_BATCH",
+          targetLanguage,
           segments: batch.map((cue) => ({ id: cue.id, text: cue.text }))
         });
       if (isCaptionTranslationIdle() || requestId !== activeTrackRequest || !response.ok) {
@@ -632,6 +677,7 @@ async function translateCaption(text: string): Promise<void> {
       error?: string;
     } = await chrome.runtime.sendMessage({
       type: "TRANSLATE_BATCH",
+      targetLanguage,
       segments: [{ id: "youtube-caption", text }]
     });
 

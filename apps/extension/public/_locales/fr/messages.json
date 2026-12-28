@@ -143,6 +143,9 @@
   "sourceSpecificHint": {
     "message": "A utiliser seulement quand chaque page traduite est surtout dans la meme langue source."
   },
+  "statusCacheClearFailed": {
+    "message": "Impossible de vider le cache. Cliquez à nouveau sur « Vider le cache »."
+  },
   "statusCacheCleared": {
     "message": "Cache de traduction vide."
   },
@@ -159,6 +162,9 @@
   },
   "statusModelsFailed": {
     "message": "Impossible de charger les modeles."
+  },
+  "statusSettingsSaveFailed": {
+    "message": "Impossible d’enregistrer les paramètres. Veuillez réessayer."
   },
   "statusSettingsSaved": {
     "message": "Parametres enregistres."

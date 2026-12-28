@@ -2,7 +2,7 @@ import type { CacheMode, ExtensionSettings } from "../shared/types";
 
 interface CachePrivacySaveDependencies {
   saveSettings(settings: ExtensionSettings): Promise<void>;
-  clearPersistentCache(): Promise<unknown>;
+  clearPersistentCache(): Promise<boolean>;
 }
 
 export function shouldClearPersistentCache(
@@ -16,10 +16,10 @@ export async function saveSettingsWithCachePrivacy(
   previousCacheMode: CacheMode,
   settings: ExtensionSettings,
   dependencies: CachePrivacySaveDependencies
-): Promise<CacheMode> {
+): Promise<{ cacheMode: CacheMode; clearFailed: boolean }> {
   await dependencies.saveSettings(settings);
-  if (shouldClearPersistentCache(previousCacheMode, settings.cacheMode)) {
-    await dependencies.clearPersistentCache();
-  }
-  return settings.cacheMode;
+  const clearFailed =
+    shouldClearPersistentCache(previousCacheMode, settings.cacheMode) &&
+    !(await dependencies.clearPersistentCache());
+  return { cacheMode: settings.cacheMode, clearFailed };
 }

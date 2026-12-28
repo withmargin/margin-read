@@ -28,7 +28,7 @@ When you have the extension active on a webpage, it scans the page for **readabl
 For each block to be translated, the extension sends:
 
 1. The text content of the block (capped at 4,000 characters per block).
-2. Optionally, up to ~280 characters of adjacent context from neighboring elements, when present, to improve translation coherence.
+2. Up to 280 characters of readable context from each immediately adjacent element, when available. Context filtering skips navigation, forms, code blocks, hidden elements and Margin controls, including those nested inside a neighbor.
 3. Your translation settings — source language, target language, model name, and the system prompt you have configured.
 
 That payload is sent **directly from your browser** to the API endpoint of the provider you have chosen in Settings. The defaults are:
@@ -42,7 +42,7 @@ That payload is sent **directly from your browser** to the API endpoint of the p
 
 You can change any endpoint in Settings — for instance, to point at a self-hosted Ollama, LM Studio, or another OpenAI-compatible server on your own infrastructure. **No request, default or custom, ever transits a server operated by Margin Works.**
 
-The exact selector list and length thresholds used to identify translatable blocks are in a single file: `apps/extension/src/content/textBlocks.ts`. Anything outside that selector set is never read by the extension.
+The extension identifies reading blocks using the rules in `apps/extension/src/content/extraction/` and site-specific adapters. Adjacent context uses the reading and visibility filters in `readingVisibility.ts` and can include short passages that do not qualify as standalone translation blocks.
 
 ## What Margin Works Collects
 
