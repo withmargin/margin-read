@@ -12,7 +12,7 @@ import {
   type BlockCandidateSource
 } from "../blockCandidates";
 import { matchesSelector } from "../dom";
-import { isNonReadingElement, isVisibleForReading } from "../readingVisibility";
+import { isNonReadingElement, isVisibleForReading, trackShortBlock } from "../readingVisibility";
 import type { TextBlockOptions } from "./types";
 
 export const MAX_TEXT_LENGTH = 4000;
@@ -95,6 +95,7 @@ export function isTranslatableElement(element: HTMLElement, options: TextBlockOp
   const text = getNormalizedText(element);
   const lengthText = getLengthMeasuringText(element, text);
   if (countCodePoints(lengthText) < getMinimumTextLength(element, lengthText, options)) {
+    trackShortBlock(element, text);
     return false;
   }
 
