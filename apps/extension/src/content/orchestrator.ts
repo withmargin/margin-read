@@ -27,7 +27,7 @@ import type {
 } from "../shared/types";
 import type { BlockCandidate } from "./blockCandidates";
 import { type TranslationDisplayStyle } from "./displayStyle";
-import { hasRevealedBlock, tracksHiddenBlocks } from "./readingVisibility";
+import { hasRevealedBlock, hasVisibilityCandidates } from "./readingVisibility";
 import { getTranslationLabel } from "../shared/translationLabel";
 import {
   BLOCK_ID_ATTR,
@@ -155,27 +155,27 @@ function createTranslationRun(client: TranslationClient) {
     }
     // Coalesce style changes without forcing layout on each mutation. A DOM
     // insertion or details toggle during the same window still needs a scan.
-    const changedTargets = new Set<Element>();
     let needsScan = false;
     observer = new MutationObserver((mutations) => {
       if (!enabled) return;
       if (mutations.some((m) => m.removedNodes.length > 0)) releaseDetachedBlocks();
       if (needsScan) return;
+      let checkVisibility = false;
       for (const mutation of mutations) {
         if (mutation.type === "attributes" && mutation.attributeName !== "open") {
-          if (tracksHiddenBlocks(mutation.target)) changedTargets.add(mutation.target);
+          checkVisibility = true;
         } else if (mutation.attributeName === "open" || !isMarginMutation(mutation)) {
           needsScan = true;
           break;
         }
       }
-      if (rescanTimer !== undefined || (!needsScan && !changedTargets.size)) return;
+      if (rescanTimer !== undefined) return;
+      if (!needsScan && (!checkVisibility || !hasVisibilityCandidates(document))) return;
       rescanTimer = window.setTimeout(() => {
         rescanTimer = undefined;
         if (!enabled) return;
-        const rescan = needsScan || hasRevealedBlock(changedTargets);
+        const rescan = needsScan || hasRevealedBlock(document);
         needsScan = false;
-        changedTargets.clear();
         if (rescan) scanAndQueue();
       }, 600);
     });
