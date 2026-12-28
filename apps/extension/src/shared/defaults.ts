@@ -1,30 +1,52 @@
 import { SETTINGS_VERSION, type ExtensionSettings, type TranslationProviderId } from "./types";
 
-export const PROVIDER_DEFAULTS: Record<
-  TranslationProviderId,
-  Pick<ExtensionSettings, "providerEndpoint" | "model">
-> = {
+interface ProviderMetadata extends Pick<ExtensionSettings, "providerEndpoint" | "model"> {
+  displayName: string;
+  local: boolean;
+  output: "json_schema" | "tool input_schema" | "responseJsonSchema" | "configurable";
+}
+export const PROVIDER_DEFAULTS = {
   openai: {
+    displayName: "OpenAI",
+    local: false,
+    output: "json_schema",
     providerEndpoint: "https://api.openai.com/v1/chat/completions",
     model: "gpt-4.1-mini"
   },
   anthropic: {
+    displayName: "Anthropic Claude",
+    local: false,
+    output: "tool input_schema",
     providerEndpoint: "https://api.anthropic.com/v1/messages",
     model: "claude-3-5-haiku-latest"
   },
   google: {
+    displayName: "Google Gemini",
+    local: false,
+    output: "responseJsonSchema",
     providerEndpoint: "https://generativelanguage.googleapis.com/v1beta/models",
     model: "gemini-1.5-flash"
   },
   "openai-compatible": {
+    displayName: "OpenAI Compatible",
+    local: true,
+    output: "configurable",
     providerEndpoint: "http://localhost:1234/v1/chat/completions",
     model: "local-model"
   },
   "anthropic-compatible": {
+    displayName: "Anthropic Compatible",
+    local: true,
+    output: "tool input_schema",
     providerEndpoint: "http://localhost:8000/v1/messages",
     model: "local-model"
   }
-};
+} as const satisfies Record<TranslationProviderId, ProviderMetadata>;
+
+export function structuredOutput(provider: TranslationProviderId, jsonMode = false): string {
+  const { output } = PROVIDER_DEFAULTS[provider];
+  return output === "configurable" ? (jsonMode ? "json_object" : "prompt only") : output;
+}
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   version: SETTINGS_VERSION,

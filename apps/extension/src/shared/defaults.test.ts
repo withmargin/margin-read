@@ -1,5 +1,6 @@
+import { isLocalTranslationProvider } from "./localProviders";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, PROVIDER_DEFAULTS } from "./defaults";
+import { DEFAULT_SETTINGS, PROVIDER_DEFAULTS, structuredOutput } from "./defaults";
 
 describe("provider defaults", () => {
   it("defines defaults for every supported provider", () => {
@@ -38,4 +39,17 @@ describe("provider defaults", () => {
       "http://localhost:8000/v1/messages"
     );
   });
+});
+
+it.each([
+  ["openai", false, "json_schema"],
+  ["anthropic", false, "tool input_schema"],
+  ["google", false, "responseJsonSchema"],
+  ["openai-compatible", true, "json_object"],
+  ["anthropic-compatible", true, "tool input_schema"]
+] as const)("describes %s for settings, batching and diagnostics", (id, local, output) => {
+  expect(PROVIDER_DEFAULTS[id].displayName).toBeTruthy();
+  expect(isLocalTranslationProvider(id)).toBe(local);
+  expect(structuredOutput(id, true)).toBe(output);
+  expect(structuredOutput(id, false)).toBe(id === "openai-compatible" ? "prompt only" : output);
 });

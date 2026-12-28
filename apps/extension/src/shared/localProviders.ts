@@ -1,14 +1,12 @@
+import { PROVIDER_DEFAULTS } from "./defaults";
 import type { TranslationProviderId } from "./types";
 
-export const LOCAL_TRANSLATION_PROVIDERS = [
-  "openai-compatible",
-  "anthropic-compatible"
-] as const satisfies readonly TranslationProviderId[];
-
-export type LocalTranslationProviderId = (typeof LOCAL_TRANSLATION_PROVIDERS)[number];
+export type LocalTranslationProviderId = {
+  [Id in TranslationProviderId]: (typeof PROVIDER_DEFAULTS)[Id]["local"] extends true ? Id : never;
+}[TranslationProviderId];
 
 export function isLocalTranslationProvider(
   provider: TranslationProviderId
 ): provider is LocalTranslationProviderId {
-  return (LOCAL_TRANSLATION_PROVIDERS as readonly string[]).includes(provider);
+  return PROVIDER_DEFAULTS[provider]?.local === true;
 }

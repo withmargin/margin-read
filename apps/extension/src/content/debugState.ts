@@ -1,0 +1,75 @@
+import { PROVIDER_DEFAULTS, structuredOutput } from "../shared/defaults";
+import type { ContentSettings, PageDebugState, TranslationProviderId } from "../shared/types";
+import { TRANSLATED_ATTR } from "./translationRenderer";
+import type { TranslationQueue } from "./translationQueue";
+export function createDebugState(
+  enabled = false,
+  debugMode = false,
+  providerConfig?: PageDebugState["providerConfig"]
+): PageDebugState {
+  const state: PageDebugState = {
+    debugMode,
+    enabled,
+    detectedBlocks: 0,
+    enqueuedBlocks: 0,
+    queueSize: 0,
+    runningRequests: 0,
+    pendingBlocks: 0,
+    translatedBlocks: 0,
+    errorBlocks: 0
+  };
+  if (providerConfig) {
+    state.providerConfig = providerConfig;
+  }
+  return state;
+}
+
+export function createProviderDebugConfig(
+  settings: Partial<ContentSettings> | undefined,
+  provider: TranslationProviderId
+): PageDebugState["providerConfig"] {
+  return {
+    provider,
+    providerName: PROVIDER_DEFAULTS[provider].displayName,
+    model: settings?.model?.trim() || "unknown",
+    endpoint: settings?.providerEndpoint ?? "unknown",
+    structuredOutput: structuredOutput(provider, settings?.openAICompatibleJsonMode),
+    extensionVersion: getExtensionVersion()
+  };
+}
+
+export function snapshot(
+  state: PageDebugState,
+  queue: TranslationQueue<HTMLElement>,
+  enabled: boolean
+): PageDebugState {
+  const result = {
+    ...state,
+    enabled,
+    queueSize: queue.size,
+    runningRequests: enabled ? queue.running : 0
+  };
+  if (enabled && state.debugMode) {
+    result.pendingBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="pending"]`).length;
+    result.translatedBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="done"]`).length;
+    result.errorBlocks = document.querySelectorAll(`[${TRANSLATED_ATTR}="error"]`).length;
+  }
+  return result;
+}
+export function recordProviderRequestStarted(debugState: PageDebugState, startedAt: number): void {
+  debugState.lastProviderRequestStartedAt = startedAt;
+}
+
+export function recordProviderRequestFinished(debugState: PageDebugState, startedAt: number): void {
+  const finishedAt = Date.now();
+  debugState.lastProviderRequestFinishedAt = finishedAt;
+  debugState.lastProviderDurationMs = Math.max(0, finishedAt - startedAt);
+}
+
+function getExtensionVersion(): string | undefined {
+  try {
+    return chrome.runtime.getManifest?.().version;
+  } catch {
+    return undefined;
+  }
+}
