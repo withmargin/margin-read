@@ -708,6 +708,26 @@ describe("adjacent reading context", () => {
     expect(JSON.stringify(sendMessageMock.mock.calls)).not.toContain("private");
   });
 
+  it("reads through boxless content-visibility wrappers but skips boxed hidden descendants", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.classList.contains("flat")) {
+        style.display = "contents";
+        Object.defineProperty(element, "offsetParent", { configurable: true, value: null });
+      }
+      if (element.classList.contains("locked")) style.contentVisibility = "hidden";
+      return style;
+    });
+    const segment = await getSegment(
+      '<div class="flat locked">Read <div class="locked">private draft</div>this</div>',
+      `<div class="flat locked"><p>${SAMPLE_PARAGRAPH} visible</p></div>`
+    );
+    expect(segment.contextBefore).toBe("Read this");
+    expect(segment.contextAfter).toBe(SAMPLE_PARAGRAPH + " visible");
+    expect(document.querySelector(".flat p")!.hasAttribute(TRANSLATED_ATTR)).toBe(true);
+    expect(JSON.stringify(sendMessageMock.mock.calls)).not.toContain("private draft");
+  });
+
   it("reads only the first direct summary in closed details", async () => {
     const segment = await getSegment(
       "<details><summary>More</summary>Hidden draft<summary>Hidden</summary></details>",
@@ -965,6 +985,12 @@ describe("revealing hidden reading blocks", () => {
         style.opacity = "0";
       }
       if (element.classList.contains("locked")) style.contentVisibility = "hidden";
+      if (
+        element.tagName === "ARTICLE" &&
+        element.previousElementSibling?.classList.contains("loading")
+      ) {
+        style.display = "none";
+      }
       if (element instanceof HTMLElement && element.style.visibility) {
         style.visibility = element.style.visibility;
       }
@@ -1035,6 +1061,48 @@ describe("revealing hidden reading blocks", () => {
     }
   );
 
+  it.each([true, false])(
+    "rescans when a sibling reveals an article (hidden child %s)",
+    async (withChild) => {
+      const child = withChild ? `<p class="locked">${SAMPLE_PARAGRAPH}</p>` : "";
+      seedDocument(
+        `<section class="loading">${child}</section><article><p>${SAMPLE_PARAGRAPH}</p></article>`
+      );
+      await createTestOrchestrator().setEnabled(true);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      document.querySelector("section")!.classList.remove("loading");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(document.querySelector("article p")!.getAttribute(TRANSLATED_ATTR)).toBe("done");
+      expect(document.querySelector("section p")?.hasAttribute(TRANSLATED_ATTR)).toBeFalsy();
+    }
+  );
+
+  it.each([true, false])(
+    "rechecks short paragraphs after an inline reveal (other hidden block %s)",
+    async (withOther) => {
+      const other = withOther ? `<p class="locked">${SAMPLE_PARAGRAPH}</p>` : "";
+      seedDocument(
+        `<section class="loading">${other}<p id="short">Hi <span>${SAMPLE_PARAGRAPH}</span></p></section>`
+      );
+      const section = document.querySelector("section")!;
+      const short = document.querySelector<HTMLElement>("#short")!;
+      Object.defineProperty(short, "innerText", {
+        configurable: true,
+        get: () => (section.classList.contains("loading") ? "Hi" : short.textContent)
+      });
+      await createTestOrchestrator().setEnabled(true);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      const scan = vi.spyOn(document, "querySelectorAll");
+      section.classList.add("decorative");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(scan).not.toHaveBeenCalled();
+      section.classList.remove("loading");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(short.getAttribute(TRANSLATED_ATTR)).toBe("done");
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it("skips repeated root and wrapper changes until a hidden block is revealed", async () => {
     seedDocument(loadingSection);
     await createTestOrchestrator().setEnabled(true);
@@ -1080,6 +1148,32 @@ describe("revealing hidden reading blocks", () => {
     await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
     expect(first.querySelector("p")!.hasAttribute(TRANSLATED_ATTR)).toBe(false);
     expect(second.querySelector("p")!.getAttribute(TRANSLATED_ATTR)).toBe("done");
+  });
+
+  it.each(["resolve", "reject"])("ignores settings that %s after a restart", async (outcome) => {
+    seedDocument("<main></main>");
+    const first = createDeferred<unknown>();
+    sendMessageMock.mockImplementationOnce(() => first.promise);
+    const app = createTestOrchestrator();
+    const stale = app.setEnabled(true);
+    await app.setEnabled(false);
+    await app.setEnabled(true);
+    const active = app.getDebugState();
+    onEnabledChange.mockClear();
+    if (outcome === "resolve") first.resolve({ ok: true, settings: { debugMode: true } });
+    else first.reject(new Error("stale settings"));
+    await stale;
+    const timers = vi.spyOn(window, "setTimeout");
+    const added = document.createElement("p");
+    added.textContent = SAMPLE_PARAGRAPH;
+    makeElementVisible(added);
+    document.body.append(added);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(timers).toHaveBeenCalledTimes(1);
+    expect(app.getDebugState()).toEqual(active);
+    expect(onEnabledChange).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(added.getAttribute(TRANSLATED_ATTR)).toBe("done");
   });
 
   it("discards pending mutations when translation is restarted", async () => {
