@@ -66,14 +66,17 @@ async function checkBundleSizes() {
     return;
   }
 
-  const assetFiles = await readdir(assetsDir);
+  const scripts = (await readdir(assetsDir, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".js"))
+    .map((entry) => entry.name);
+  const isLoader = (name) => name.startsWith("contentScript.ts-loader-");
+  assert(
+    scripts.some(isLoader),
+    "Missing content script loader in dist/assets (expected contentScript.ts-loader-*.js)."
+  );
+  const chunks = scripts.filter((name) => !isLoader(name));
   for (const { label, prefix, limit } of BUNDLE_SIZE_BUDGETS) {
-    const matches = assetFiles.filter(
-      (name) =>
-        name.startsWith(prefix) &&
-        name.endsWith(".js") &&
-        !name.startsWith("contentScript.ts-loader-")
-    );
+    const matches = chunks.filter((name) => name.startsWith(prefix));
     if (matches.length === 0) {
       failures.push(`Missing ${label} entry chunk in dist/assets (expected ${prefix}*.js).`);
       continue;
