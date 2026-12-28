@@ -692,6 +692,22 @@ describe("adjacent reading context", () => {
     expect(segment.contextAfter).toBeUndefined();
   });
 
+  it("excludes content-visibility: hidden from blocks and both sides of context", async () => {
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = stubComputedStyle();
+      if (element.classList.contains("locked")) style.contentVisibility = "hidden";
+      if (element.classList.contains("lazy")) style.contentVisibility = "auto";
+      return style;
+    });
+    const segment = await getSegment(
+      '<div class="locked">private neighbor<p>private paragraph long enough for translation.</p></div>',
+      '<div class="lazy">Read <div class="locked">private draft</div>this</div>'
+    );
+    expect(segment.contextBefore).toBeUndefined();
+    expect(segment.contextAfter).toBe("Read this");
+    expect(JSON.stringify(sendMessageMock.mock.calls)).not.toContain("private");
+  });
+
   it("reads only the first direct summary in closed details", async () => {
     const segment = await getSegment(
       "<details><summary>More</summary>Hidden draft<summary>Hidden</summary></details>",
@@ -935,9 +951,10 @@ describe("late changes to reading eligibility", () => {
 });
 
 describe("revealing hidden reading blocks", () => {
+  const loadingSection = `<section class="loading"><div class="content"><p>${SAMPLE_PARAGRAPH}</p></div></section>`;
+
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    window.setTimeout = globalThis.setTimeout.bind(globalThis) as typeof window.setTimeout;
     vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
       const style = stubComputedStyle();
       if (
@@ -947,6 +964,7 @@ describe("revealing hidden reading blocks", () => {
       ) {
         style.opacity = "0";
       }
+      if (element.classList.contains("locked")) style.contentVisibility = "hidden";
       if (element instanceof HTMLElement && element.style.visibility) {
         style.visibility = element.style.visibility;
       }
@@ -982,42 +1000,103 @@ describe("revealing hidden reading blocks", () => {
     }
   );
 
-  it("requeues a paragraph skipped at dispatch when it becomes visible again", async () => {
-    seedDocument("<main>" + ("<p>" + SAMPLE_PARAGRAPH + "</p>").repeat(4) + "</main>");
-    const first = createDeferred<unknown>();
-    const batches: TextSegment[][] = [];
-    const reply = (segments: TextSegment[]) => ({
-      ok: true,
-      results: segments.map(({ id }) => ({ id, text: "Translated" }))
-    });
-    useRouter({
-      settings: { ...DEFAULT_SETTINGS, provider: "openai-compatible" },
-      translateBatch: (segments) => {
-        batches.push(segments);
-        return batches.length === 1 ? first.promise : reply(segments);
-      }
-    });
+  it.each(["visibility", "content-visibility"])(
+    "requeues a paragraph hidden by %s at dispatch when it becomes visible again",
+    async (property) => {
+      seedDocument("<main>" + ("<p>" + SAMPLE_PARAGRAPH + "</p>").repeat(4) + "</main>");
+      const first = createDeferred<unknown>();
+      const batches: TextSegment[][] = [];
+      const reply = (segments: TextSegment[]) => ({
+        ok: true,
+        results: segments.map(({ id }) => ({ id, text: "Translated" }))
+      });
+      useRouter({
+        settings: { ...DEFAULT_SETTINGS, provider: "openai-compatible" },
+        translateBatch: (segments) => {
+          batches.push(segments);
+          return batches.length === 1 ? first.promise : reply(segments);
+        }
+      });
+      const app = createTestOrchestrator();
+      await app.setEnabled(true);
+      const queued = document.querySelector<HTMLElement>("p:not([data-margin-block-id])")!;
+      if (property === "visibility") queued.style.visibility = "hidden";
+      else queued.parentElement!.classList.add("locked");
+      first.resolve(reply(batches[0]));
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(app.getDebugState().queueSize).toBe(0);
+      expect(queued.hasAttribute(TRANSLATED_ATTR)).toBe(false);
+      expect(batches).toHaveLength(1);
+      if (property === "visibility") queued.style.visibility = "visible";
+      else queued.parentElement!.classList.remove("locked");
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+      expect(queued.getAttribute(TRANSLATED_ATTR)).toBe("done");
+      expect(batches.map((batch) => batch.length)).toEqual([3, 1]);
+    }
+  );
+
+  it("skips repeated root and wrapper changes until a hidden block is revealed", async () => {
+    seedDocument(loadingSection);
+    await createTestOrchestrator().setEnabled(true);
+    const scan = vi.spyOn(document, "querySelectorAll");
+    const section = document.querySelector("section")!;
+    document.documentElement.classList.add("decorative");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    document.body.style.setProperty("--scroll", "10px");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    section.classList.add("decorative");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(scan).not.toHaveBeenCalled();
+    section.classList.remove("loading");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(document.querySelector("p")!.getAttribute(TRANSLATED_ATTR)).toBe("done");
+  });
+
+  it("still scans inserted paragraphs during a pending visibility check", async () => {
+    seedDocument(loadingSection);
+    await createTestOrchestrator().setEnabled(true);
+    document.body.classList.add("decorative");
+    await vi.advanceTimersByTimeAsync(100);
+    const added = document.createElement("p");
+    added.textContent = SAMPLE_PARAGRAPH;
+    makeElementVisible(added);
+    document.body.append(added);
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(added.getAttribute(TRANSLATED_ATTR)).toBe("done");
+    expect(document.querySelector("section p")!.hasAttribute(TRANSLATED_ATTR)).toBe(false);
+  });
+
+  it("checks all changed wrappers once at the end of the debounce period", async () => {
+    seedDocument(`<main>${loadingSection.repeat(2)}</main>`);
+    await createTestOrchestrator().setEnabled(true);
+    const [first, second] = document.querySelectorAll("section");
+    const style = vi.mocked(window.getComputedStyle);
+    style.mockClear();
+    first.classList.add("decorative");
+    await vi.advanceTimersByTimeAsync(100);
+    second.classList.remove("loading");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(style).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
+    expect(first.querySelector("p")!.hasAttribute(TRANSLATED_ATTR)).toBe(false);
+    expect(second.querySelector("p")!.getAttribute(TRANSLATED_ATTR)).toBe("done");
+  });
+
+  it("discards pending mutations when translation is restarted", async () => {
+    seedDocument(loadingSection);
     const app = createTestOrchestrator();
     await app.setEnabled(true);
-    const queued = document.querySelector<HTMLElement>("p:not([data-margin-block-id])")!;
-    queued.style.visibility = "hidden";
-    first.resolve(reply(batches[0]));
+    document.body.append(document.createElement("div"));
+    await vi.advanceTimersByTimeAsync(100);
+    await app.setEnabled(false);
+    await app.setEnabled(true);
+    const scan = vi.spyOn(document, "querySelectorAll");
     await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
-    expect(app.getDebugState().queueSize).toBe(0);
-    expect(queued.hasAttribute(TRANSLATED_ATTR)).toBe(false);
-    expect(batches).toHaveLength(1);
-    queued.style.visibility = "visible";
-    await vi.advanceTimersByTimeAsync(DEBOUNCE_QUIESCE_MS);
-    expect(queued.getAttribute(TRANSLATED_ATTR)).toBe("done");
-    expect(batches.map((batch) => batch.length)).toEqual([3, 1]);
+    expect(scan).not.toHaveBeenCalled();
   });
 
   it("ignores unrelated class changes without rescanning the page", async () => {
-    seedDocument(
-      '<section class="loading"><div class="content"><p>' +
-        SAMPLE_PARAGRAPH +
-        "</p></div></section><aside></aside>"
-    );
+    seedDocument(loadingSection + "<aside></aside>");
     const app = createTestOrchestrator();
     await app.setEnabled(true);
     const scan = vi.spyOn(document, "querySelectorAll");

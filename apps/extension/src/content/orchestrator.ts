@@ -12,9 +12,10 @@ import { type TranslationDisplayStyle } from "./displayStyle";
 import { createIncludedBlockCandidates } from "./extraction/shared";
 import {
   beginVisibilityScan,
+  hasRevealedBlock,
   isNonReadingElement,
   isVisibleForReading,
-  mayRevealReadingContent
+  tracksHiddenBlocks
 } from "./readingVisibility";
 import { collectSiteAdapterBlocks } from "./siteAdapters";
 import { collectBlockCandidates } from "./textBlocks";
@@ -160,18 +161,30 @@ function createTranslationRun() {
       recordError(error instanceof Error ? error.message : "Could not load extension settings.");
       return;
     }
+    // Coalesce style changes without forcing layout on each mutation. A DOM
+    // insertion or details toggle during the same window still needs a scan.
+    const changedTargets = new Set<Element>();
+    let needsScan = false;
     observer = new MutationObserver((mutations) => {
       if (!enabled) return;
       if (mutations.some((m) => m.removedNodes.length > 0)) releaseDetachedBlocks();
-      if (rescanTimer !== undefined) {
-        return;
+      if (needsScan) return;
+      for (const mutation of mutations) {
+        if (mutation.type === "attributes" && mutation.attributeName !== "open") {
+          if (tracksHiddenBlocks(mutation.target)) changedTargets.add(mutation.target);
+        } else if (mutation.attributeName === "open" || !isMarginMutation(mutation)) {
+          needsScan = true;
+          break;
+        }
       }
-      if (mutations.every(isMarginMutation)) {
-        return;
-      }
+      if (rescanTimer !== undefined || (!needsScan && !changedTargets.size)) return;
       rescanTimer = window.setTimeout(() => {
         rescanTimer = undefined;
-        scanAndQueue();
+        if (!enabled) return;
+        const rescan = needsScan || hasRevealedBlock(changedTargets);
+        needsScan = false;
+        changedTargets.clear();
+        if (rescan) scanAndQueue();
       }, 600);
     });
     observer.observe(document.documentElement, { attributeFilter: ["class", "style"] });
@@ -512,7 +525,6 @@ function getViewportDistance(element: HTMLElement): number {
 }
 
 function isMarginMutation(mutation: MutationRecord): boolean {
-  if (mutation.type === "attributes") return !mayRevealReadingContent(mutation);
   if (mutation.target instanceof HTMLElement && isMarginManagedNode(mutation.target)) {
     return true;
   }
