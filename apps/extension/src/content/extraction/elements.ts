@@ -2,7 +2,7 @@ import type { TextBlockOptions } from "./types";
 import { normalizeText, countCodePoints } from "../../shared/text";
 import { hasBlockingInteractiveContent } from "../blockCandidates";
 import { matchesSelector } from "../dom";
-import { isNonReadingElement, isVisibleForReading } from "../readingVisibility";
+import { isNonReadingElement, isVisibleForReading, trackShortBlock } from "../readingVisibility";
 import { MAX_TEXT_LENGTH, applyCjkMinimum } from "./textLength";
 export function isTranslatableElement(element: HTMLElement, options: TextBlockOptions): boolean {
   if (element.hasAttribute(options.translatedAttr)) {
@@ -32,6 +32,7 @@ export function isTranslatableElement(element: HTMLElement, options: TextBlockOp
   const text = getNormalizedText(element);
   const lengthText = getLengthMeasuringText(element, text);
   if (countCodePoints(lengthText) < getMinimumTextLength(element, lengthText, options)) {
+    trackShortBlock(element, text);
     return false;
   }
 
